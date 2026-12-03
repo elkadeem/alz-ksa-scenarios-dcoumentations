@@ -668,7 +668,11 @@ Changing bootstrap from UAE North to Saudi Arabia can change computed names and 
 
 Run this **one** bootstrap command after preparation/preflight, with the selected `$targetFolderPath`, resolved `$bootstrapOverride`, and PAT variables still set:
 
+Set `ARM_PROVIDER_ENHANCED_VALIDATION` in the same PowerShell session before `Deploy-Accelerator` so its local Terraform processes inherit the bootstrap validation workaround. Ensure `ARM_PROVIDER_ENHANCED_VALIDATION_LOCATIONS` and `ARM_PROVIDER_ENHANCED_VALIDATION_RESOURCES` are unset first: AzureRM rejects combining them with this setting. This disables enhanced location and resource-provider validation, not Terraform syntax checks or Azure-side validation. After bootstrap, remove the session setting with `Remove-Item Env:\ARM_PROVIDER_ENHANCED_VALIDATION` before using the location-only platform workaround. Local environment variables do not configure remote pipeline jobs.
+
 ```powershell
+$env:ARM_PROVIDER_ENHANCED_VALIDATION = 'false'
+
 Deploy-Accelerator `
     -bootstrapModuleOverrideFolderPath $bootstrapOverride `
     -inputs "$targetFolderPath\config\inputs.yaml", "$targetFolderPath\config\platform-landing-zone.tfvars" `
@@ -692,7 +696,11 @@ The import uses ARM `importImage` (`2023-07-01`), pulls anonymously from the pub
 
 Use this option when you set `bootstrap_location` to a region where ACR Tasks works (for example `uaenorth`) and deleted the two import inputs (section 3). Do **not** run `Prepare-BootstrapOverride.ps1` and do **not** pass `-bootstrapModuleOverrideFolderPath`: ALZ downloads the unmodified upstream bootstrap `v7.3.2` itself.
 
+The same PowerShell environment-setting precautions and post-bootstrap cleanup described for Options A and B apply here.
+
 ```powershell
+$env:ARM_PROVIDER_ENHANCED_VALIDATION = 'false'
+
 Deploy-Accelerator `
     -inputs "$targetFolderPath\config\inputs.yaml", "$targetFolderPath\config\platform-landing-zone.tfvars" `
     -starterAdditionalFiles "$targetFolderPath\config\lib", `

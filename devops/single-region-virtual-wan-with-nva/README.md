@@ -462,9 +462,13 @@ By default this creates the ignored `temp\bootstrap-import` folder. For an exist
 
 **Existing or failed bootstrap: preserve state before switching.** Back up the entire output securely, including state/backups, lock files, input files, and version metadata. ALZ `7.1.5` copies overrides to `output\bootstrap\local`; it does **not** migrate state from `output\bootstrap\v7.3.2`, and an existing `local` cache is not refreshed automatically. Do not apply against a new empty state when resources already exist. Reconcile the active bootstrap cache/backend and move or restore its state through a reviewed recovery procedure before selecting the new cache. If refreshing an existing local cache, copy only the reviewed overlay files to their matching paths while preserving state and generated inputs, then reinitialize and review the plan. Avoid blanket `-replaceFiles` because it also affects starter files. Changing the bootstrap region can change computed names and replace deployed resources, even after a failed run; stop on unapproved replacements.
 
-Run this **one** command after preflight, with the PAT variables set:
+Run this **one** command after preflight, with the PAT variables set.
+
+Set `ARM_PROVIDER_ENHANCED_VALIDATION` in the same PowerShell session before `Deploy-Accelerator` so its local Terraform processes inherit the bootstrap validation workaround. Ensure `ARM_PROVIDER_ENHANCED_VALIDATION_LOCATIONS` and `ARM_PROVIDER_ENHANCED_VALIDATION_RESOURCES` are unset first: AzureRM rejects combining them with this setting. This disables enhanced location and resource-provider validation, not Terraform syntax checks or Azure-side validation. After bootstrap, remove the session setting with `Remove-Item Env:\ARM_PROVIDER_ENHANCED_VALIDATION` before using the location-only platform workaround. Local environment variables do not configure remote pipeline jobs.
 
 ```powershell
+$env:ARM_PROVIDER_ENHANCED_VALIDATION = 'false'
+
 Deploy-Accelerator `
     -bootstrapModuleOverrideFolderPath $bootstrapOverride `
     -inputs "$targetFolderPath\config\inputs.yaml", "$targetFolderPath\config\platform-landing-zone.tfvars" `
@@ -484,7 +488,11 @@ The **bootstrap caller**, not the ACI identity, performs the import and needs pe
 
 Use this option when you set `bootstrap_location` to a region where ACR Tasks works (for example `uaenorth`) and deleted the two import inputs (section 3). Do **not** run `Prepare-BootstrapOverride.ps1` and do **not** pass `-bootstrapModuleOverrideFolderPath`: ALZ downloads the unmodified upstream bootstrap `v7.3.2` itself.
 
+The same PowerShell environment-setting precautions and post-bootstrap cleanup described for Options A and B apply here.
+
 ```powershell
+$env:ARM_PROVIDER_ENHANCED_VALIDATION = 'false'
+
 Deploy-Accelerator `
     -inputs "$targetFolderPath\config\inputs.yaml", "$targetFolderPath\config\platform-landing-zone.tfvars" `
     -starterAdditionalFiles "$targetFolderPath\config\lib", `

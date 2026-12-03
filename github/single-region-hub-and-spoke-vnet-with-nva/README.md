@@ -451,7 +451,11 @@ Changing the bootstrap region can change computed names and replace deployed res
 
 **Run this one command** after preparation/preflight, with the selected `$targetFolderPath`, `$bootstrapOverride`, and both PAT variables still set.
 
+Set `ARM_PROVIDER_ENHANCED_VALIDATION` in the same PowerShell session before `Deploy-Accelerator` so its local Terraform processes inherit the bootstrap validation workaround. Ensure `ARM_PROVIDER_ENHANCED_VALIDATION_LOCATIONS` and `ARM_PROVIDER_ENHANCED_VALIDATION_RESOURCES` are unset first: AzureRM rejects combining them with this setting. This disables enhanced location and resource-provider validation, not Terraform syntax checks or Azure-side validation. After bootstrap, remove the session setting with `Remove-Item Env:\ARM_PROVIDER_ENHANCED_VALIDATION`. Local environment variables do not configure the generated GitHub workflow jobs; those use the workflow fix (section 5).
+
 ```powershell
+$env:ARM_PROVIDER_ENHANCED_VALIDATION = 'false'
+
 Deploy-Accelerator `
     -inputs "$targetFolderPath\config\inputs.yaml", "$targetFolderPath\config\platform-landing-zone.tfvars" `
     -starterAdditionalFiles "$targetFolderPath\config\lib", `
@@ -489,7 +493,10 @@ Use this option when you set `bootstrap_location` to a region where ACR Tasks wo
 
 **C1 (recommended): upstream bootstrap plus only the workflow fix.** Prepare the override with `-WorkflowFixOnly`, then run bootstrap with it:
 
+The same PowerShell environment-setting precautions and post-bootstrap cleanup described for Options A and B apply to both C1 and C2.
+
 ```powershell
+$env:ARM_PROVIDER_ENHANCED_VALIDATION = 'false'
 $bootstrapOverride = & "$targetFolderPath\Prepare-BootstrapOverride.ps1" -WorkflowFixOnly
 Deploy-Accelerator `
     -inputs "$targetFolderPath\config\inputs.yaml", "$targetFolderPath\config\platform-landing-zone.tfvars" `
@@ -503,6 +510,8 @@ Deploy-Accelerator `
 **C2: completely untouched upstream bootstrap.** Omit the preparation and `-bootstrapModuleOverrideFolderPath`; ALZ downloads bootstrap `v7.3.2` itself, and you merge the workflow fix by pull request after bootstrap (delivery path 2 in section 5):
 
 ```powershell
+$env:ARM_PROVIDER_ENHANCED_VALIDATION = 'false'
+
 Deploy-Accelerator `
     -inputs "$targetFolderPath\config\inputs.yaml", "$targetFolderPath\config\platform-landing-zone.tfvars" `
     -starterAdditionalFiles "$targetFolderPath\config\lib", `
