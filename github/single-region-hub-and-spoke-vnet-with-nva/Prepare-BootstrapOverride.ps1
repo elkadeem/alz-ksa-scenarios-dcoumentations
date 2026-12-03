@@ -2,7 +2,9 @@
 [CmdletBinding()]
 param(
   [string]$BootstrapRepositoryPath,
-  [string]$DestinationPath = (Join-Path $PSScriptRoot "temp\bootstrap-import")
+  [string]$DestinationPath = (Join-Path $PSScriptRoot "temp\bootstrap-import"),
+  # Only add the location-validation workflow fix; keep the upstream ACR build task (default bootstrap in another region).
+  [switch]$WorkflowFixOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -50,6 +52,15 @@ foreach ($required in @(".config\ALZ-Powershell.config.json", "alz\github\main.t
   }
 }
 
+$mainPath = Join-Path $destination "alz\github\main.tf"
+$callPattern = '(?m)^module "azure" \{(?<nl>\r?\n)'
+if (-not $WorkflowFixOnly) {
+  $mainText = [IO.File]::ReadAllText($mainPath)
+  if ([regex]::Matches($mainText, $callPattern).Count -ne 1 -or $mainText.Contains("agent_image_source_")) {
+    throw "Expected exactly one unpatched module ""azure"" call in alz\github\main.tf. No overlay has been applied."
+  }
+}
+
 # Location-only provider validation switch: exactly one Terraform job in CI and two in CD.
 $pattern = '(?m)^(?<indent>[ ]+)env:(?<nl>\r?\n)(?<next>[ ]+)ARM_CLIENT_ID:'
 $patched = @{}
@@ -66,6 +77,12 @@ foreach ($name in "ci-template.yaml", "cd-template.yaml") {
 if ($count -ne 3) { throw "Expected exactly 3 Terraform job env blocks in the pinned workflow templates, found $count. No workflow files were changed." }
 foreach ($path in $patched.Keys) { [IO.File]::WriteAllText($path, $patched[$path], [Text.UTF8Encoding]::new($false)) }
 
+if ($WorkflowFixOnly) {
+  Write-Host "Prepared bootstrap v7.3.2 with only the location-validation workflow fix (upstream ACR build task kept): $destination"
+  $destination
+  return
+}
+
 $overlay = Join-Path $PSScriptRoot "config\bootstrap"
 $files = @{
   "variables.image-import.root.tf" = @("alz\github\variables.image-import.tf")
@@ -80,12 +97,6 @@ foreach ($file in $files.Keys) {
 }
 
 # Terraform override files do not merge module arguments, so forward the inputs in the module call itself.
-$mainPath = Join-Path $destination "alz\github\main.tf"
-$mainText = [IO.File]::ReadAllText($mainPath)
-$callPattern = '(?m)^module "azure" \{(?<nl>\r?\n)'
-if ([regex]::Matches($mainText, $callPattern).Count -ne 1 -or $mainText.Contains("agent_image_source_")) {
-  throw "Expected exactly one unpatched module ""azure"" call in alz\github\main.tf."
-}
 $mainText = [regex]::Replace($mainText, $callPattern, {
     param($m)
     $nl = $m.Groups['nl'].Value

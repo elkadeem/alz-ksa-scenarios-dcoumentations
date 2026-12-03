@@ -34,8 +34,11 @@ postfix_number: 1
 use_self_hosted_agents: true
 use_private_networking: true
 
-# Requires Prepare-BootstrapOverride.ps1 and -bootstrapModuleOverrideFolderPath.
-# The agent image is imported (no ACR build task) from this public GHCR package, pinned by digest.
+# Bootstrap options (see README, "Bootstrap options"):
+#   A/B (default): custom bootstrap, image imported into the Saudi ACR. Needs Prepare-BootstrapOverride.ps1
+#      and -bootstrapModuleOverrideFolderPath. Option B = change the three image values below.
+#   C: default bootstrap in another region where ACR Tasks works: set bootstrap_location to that region,
+#      delete the two *_image_source_* values, and run Deploy-Accelerator without the override.
 agent_image_source_registry_uri: "ghcr.io"
 agent_image_source_image: "elkadeem/azdo-agent-aci@sha256:009ad59e418003a0e4005b2b42477ae615b655e504c215f5de04919c9534fd54"
 agent_container_image_tag: "57a937f"

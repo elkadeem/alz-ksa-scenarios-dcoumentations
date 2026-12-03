@@ -8,27 +8,102 @@ This is a configuration and deployment runbook, not proof of a successful Azure 
 
 > **Prefer a ready-made package with less manual editing?** See [section 11](#11-alternative-for-teams-that-prefer-less-manual-work): Mohamed Selim's repository ships a prewired package and a launcher script.
 
+## Contents
+
+- [1. Select the configuration and understand the regional split](#1-select-the-configuration-and-understand-the-regional-split)
+  - [Bootstrap options](#bootstrap-options)
+  - [Configuration files](#configuration-files)
+- [2. Prepare permissions, tools, and GitHub](#2-prepare-permissions-tools-and-github)
+  - [Azure prerequisites](#azure-prerequisites)
+  - [GitHub prerequisites](#github-prerequisites)
+  - [Tools and scenario generation](#tools-and-scenario-generation)
+  - [Two fine-grained personal access tokens](#two-fine-grained-personal-access-tokens)
+- [3. Edit config/inputs.yaml once](#3-edit-configinputsyaml-once)
+  - [Runner image (Options A and B)](#runner-image-options-a-and-b)
+- [4. Review config/platform-landing-zone.tfvars and the library](#4-review-configplatform-landing-zonetfvars-and-the-library)
+  - [Resource flags, addressing, and DNS](#resource-flags-addressing-and-dns)
+  - [Policy defaults and Defender guardrails](#policy-defaults-and-defender-guardrails)
+  - [Custom library and coordinated re-enablement](#custom-library-and-coordinated-re-enablement)
+  - [Existing-deployment implications](#existing-deployment-implications)
+  - [Network module overlay](#network-module-overlay)
+- [5. Provider-validation workaround for GitHub Actions](#5-provider-validation-workaround-for-github-actions)
+  - [Delivery path 1: bake it in before bootstrap (recommended)](#delivery-path-1-bake-it-in-before-bootstrap-recommended)
+  - [Delivery path 2: pull request after bootstrap (already-generated repositories, or untouched upstream bootstrap)](#delivery-path-2-pull-request-after-bootstrap-already-generated-repositories-or-untouched-upstream-bootstrap)
+- [6. Validate files and complete preflight](#6-validate-files-and-complete-preflight)
+  - [Source checks](#source-checks)
+  - [Authentication and design gates](#authentication-and-design-gates)
+- [7. Bootstrap, then verify the exact workflow checkout](#7-bootstrap-then-verify-the-exact-workflow-checkout)
+  - [Options A and B: prepare the custom bootstrap and run it](#options-a-and-b-prepare-the-custom-bootstrap-and-run-it)
+  - [Option C: run the default bootstrap in another region](#option-c-run-the-default-bootstrap-in-another-region)
+  - [Verify the workflow checkout (all options)](#verify-the-workflow-checkout-all-options)
+  - [Platform apply acceptance checks](#platform-apply-acceptance-checks)
+  - [Existing generated repository: fallback delivery](#existing-generated-repository-fallback-delivery)
+- [8. Operations and version control](#8-operations-and-version-control)
+- [9. Troubleshooting](#9-troubleshooting)
+- [10. Cross-check with Mohamed Selim's GitHub repository](#10-cross-check-with-mohamed-selims-github-repository)
+- [11. Alternative for teams that prefer less manual work](#11-alternative-for-teams-that-prefer-less-manual-work)
+- [References](#references)
+
 ## 1. Select the configuration and understand the regional split
 
 Paths are relative to this scenario folder unless stated otherwise.
 
 | Component | Setting |
 | --- | --- |
-| Bootstrap resources, runners, registry, and Terraform backend | Saudi Arabia East: `saudiarabiaeast` |
+| Bootstrap resources, runners, registry, and Terraform backend | Saudi Arabia East: `saudiarabiaeast` (default, Options A/B); another region for Option C |
 | Regional platform landing-zone resources | Saudi Arabia East: `saudiarabiaeast` |
 | Policy-assignment managed identities | UAE North (identity-only exception; Saudi creation failed in the DevOps test and in the colleague's GitHub deployment) |
 | Version control and pipelines | GitHub organization, GitHub Actions |
-| Runners | Self-hosted, ACI, using an image imported into the bootstrap ACR |
+| Runners | Self-hosted, ACI (image imported into the bootstrap ACR for Options A/B; built by ACR Tasks for Option C) |
 | Bootstrap networking | Private endpoints and a dedicated VNet |
-| Pinned starter / Terraform / ALZ module / bootstrap | `v17.7.0` / `1.14.9` / `7.1.5` / `v7.3.2` (local image-import override) |
-
-**Why override bootstrap?** ACR Tasks image builds are reported not to work in the Saudi region. That does not establish that ACR itself is unavailable. This scenario replaces the build task with a server-side image import of the published runner image (`ghcr.io/elkadeem/github-runner-aci`, built from upstream commit `57a937f` with one build-step change) into the Saudi bootstrap ACR. ACI waits for successful import and pull authorization, not a build task. This is a scenario-specific override of bootstrap `v7.3.2`, not an upstream feature.
-
-**Availability is a deployment gate.** Verify Saudi ACR Premium, server-side import, ACI/private networking, storage replication, regional access, capacity, and zone support before running. Import does not use ACR Tasks, but its regional availability is not certified by local tests. If import is also unavailable, stop and approve a different design; do not silently enable public networking or move resources elsewhere.
-
-**Data residency approval is still required.** The destination registry, runner execution, and backend now target Saudi Arabia. The source image can originate outside Saudi Arabia; GitHub hosts the repositories, workflow logs, and artifacts in its own data location, policy identities remain in UAE North, and storage replication must be reviewed separately. Private endpoints alone do not establish residency compliance.
+| Pinned starter / Terraform / ALZ module / bootstrap | `v17.7.0` / `1.14.9` / `7.1.5` / `v7.3.2` (local override for Options A/B and the workflow fix; upstream plus the workflow fix for Option C) |
 
 The scenario does **not** deploy an NVA, vendor licenses, production spokes, an ExpressRoute circuit, or an on-premises VPN device.
+
+### Bootstrap options
+
+The standard accelerator bootstrap builds the runner image with **ACR Tasks**, which is reported not to work in the Saudi region. That does not establish that ACR itself is unavailable, so this runbook offers three ways to proceed. Choose one **before** editing `config/inputs.yaml`: it determines `bootstrap_location`, the image inputs, and the bootstrap commands in section 7. The tracked files are set up for Option A.
+
+| Option | Bootstrap region | Bootstrap code | Runner image | Choose when |
+| --- | --- | --- | --- | --- |
+| **A. Custom bootstrap with the published public image** (default) | `saudiarabiaeast` | Local override of bootstrap `v7.3.2`, prepared by [Prepare-BootstrapOverride.ps1](Prepare-BootstrapOverride.ps1) | Imported from the public package `ghcr.io/elkadeem/github-runner-aci` | You want bootstrap, runners, registry, and state in Saudi Arabia and accept an image source outside it |
+| **B. Custom bootstrap with your own image** | `saudiarabiaeast` | Same as A | A compatible image you publish to a **public** registry, imported anonymously | You maintain your own image or version, or do not want to depend on this repository's package |
+| **C. Default bootstrap in another region** | A region where ACR Tasks works, for example `uaenorth` | Upstream bootstrap `v7.3.2`, with only the workflow fix (`-WorkflowFixOnly`) or none | Built by ACR Tasks in that region from the upstream Dockerfile | You prefer no custom image-import code and accept bootstrap resources, state, and runners outside Saudi Arabia |
+
+Options A and B use the same commands and differ only in three `inputs.yaml` values. Option C keeps the upstream ACR build task. GitHub-hosted runners (`use_self_hosted_runners: false`) avoid the registry but cannot use the private bootstrap network, so they are not covered here.
+
+**Option A: published public image.** No input change except the image tag/digest decision below: the tracked [inputs.yaml](config/inputs.yaml) already selects it. ACR imports `ghcr.io/elkadeem/github-runner-aci:57a937f`, the upstream [runner Dockerfile and scripts](https://github.com/Azure/avm-container-images-cicd-agents-and-runners/tree/57a937f/github-runner-aci) at commit `57a937f` built for `linux/amd64` with **one change**: the build step `RUN ["pwsh", "InstallAgent.ps1"]` is replaced by `curl`/`jq`/`tar` doing the same thing (latest `actions-runner-linux-x64` release extracted in `/actions-runner`), because `pwsh` crashes under amd64 emulation on ARM64 build hosts. The runtime script `ConfigureAndRun.ps1` is unchanged. The package must stay **public**. After publishing, replace the tag in `runner_image_source_image` with the digest (`@sha256:...`) so the import is immutable.
+
+**Option B: your own image.** Publish a compatible Linux x64 runner image to a public registry that supports anonymous pulls (GHCR, Docker Hub, or another), then change three inputs:
+
+```yaml
+runner_image_source_registry_uri: "ghcr.io"                    # registry host name only
+runner_image_source_image: "<owner>/<image>@sha256:<digest>"   # or <owner>/<image>:<tag>; no hostname
+runner_container_image_tag: "<version>"                        # destination tag in the bootstrap ACR
+```
+
+The image must follow the upstream contract (`GH_RUNNER_URL`, `GH_RUNNER_NAME`, `GH_RUNNER_GROUP` for runner groups only, `GH_RUNNER_TOKEN`; the runner software plus PowerShell, Azure CLI, Git, and Node.js); a plain Ubuntu or Azure CLI image is not sufficient. The override imports **anonymously**: private registries and registry credentials are not supported, because credentials would end up in Terraform state and the overlay would need extending. To build and publish from the upstream source on a **native amd64** machine (for example an Ubuntu host or CI runner):
+
+```powershell
+$src = Join-Path $env:TEMP "avm-agents"
+git clone https://github.com/Azure/avm-container-images-cicd-agents-and-runners.git $src
+git -C $src -c advice.detachedHead=false checkout 57a937f
+docker build --platform linux/amd64 -t "ghcr.io/<owner>/github-runner-aci:57a937f" "$src\github-runner-aci"
+gh auth refresh -h github.com -s write:packages
+gh auth token | docker login ghcr.io -u <owner> --password-stdin
+docker push "ghcr.io/<owner>/github-runner-aci:57a937f"
+docker buildx imagetools inspect "ghcr.io/<owner>/github-runner-aci:57a937f" --format '{{.Manifest.Digest}}'
+```
+
+On an **ARM64 Docker host** this Dockerfile's `pwsh` step crashes under emulation (`AccessViolationException`). Build on an amd64 machine, or replace only that step in a **temporary copy** of the folder with the `curl`/`jq`/`tar` equivalent from Option A (then state the change wherever you document the image). Set the package to **public** (GitHub > Packages > the package > Package settings) and put its digest in `runner_image_source_image`. Use your registry's own login and push commands if you do not use GHCR. Image names must be lowercase. The image is built from a moving base image and the latest runner release, so rebuilds differ; the digest pin keeps the import reproducible.
+
+**Option C: default bootstrap in another region.** The upstream bootstrap builds the image with ACR Tasks, so bootstrap must run in a region where ACR Tasks and ACI work, for example UAE North. In `config/inputs.yaml`, set `bootstrap_location` to that region and delete (or comment out) the two import inputs `runner_image_source_registry_uri` and `runner_image_source_image`: the standard bootstrap does not declare them, and ALZ `7.1.5` ignores keys the bootstrap does not declare, so leftovers would be harmless but misleading. `runner_container_image_tag` is also an upstream input (the Git ref whose Dockerfile ACR Tasks builds); keep `"57a937f"` or delete it to use the same default. Keep `bootstrap_module_version: "v7.3.2"`. Run `Prepare-BootstrapOverride.ps1 -WorkflowFixOnly` (recommended: it adds only the workflow fix and keeps the upstream ACR build task) or use the untouched upstream bootstrap and merge the workflow fix by pull request (section 5). The Saudi platform region and the UAE North policy identities are unchanged. Inherited allowed-location policies must permit the bootstrap region.
+
+**Gates for every option**
+
+- **Availability:** verify ACR Premium (needed for private networking), ACI and private networking, storage replication, regional access, capacity, and zone support in the chosen bootstrap region. Options A/B also need server-side image import in Saudi Arabia East, which local tests do not certify; if import is unavailable, stop and choose Option C or another design rather than enabling public networking. Option C also needs ACR Tasks in its region.
+- **Data residency approval:** with A/B the registry, runner execution, and backend are in Saudi Arabia, but the source image can originate outside it. With C the bootstrap resources, state, container images, and runner execution are also outside Saudi Arabia. In every option GitHub hosts the repositories, workflow logs, and artifacts in its own data location, policy identities remain in UAE North, and storage replication needs separate review. Private endpoints alone do not establish residency compliance.
+- **Switching options later:** changing the bootstrap region or bootstrap code on a deployed or partially deployed bootstrap changes computed names and the active bootstrap cache, and can replace resources. Preserve state as described in section 7 and review the plan; it is not an in-place migration.
 
 ### Configuration files
 
@@ -117,22 +192,22 @@ Open [inputs.yaml](config/inputs.yaml). Complete all entries, then save.
 
 | Entry | Required update | Reason |
 | --- | --- | --- |
-| `bootstrap_location` | Keep `"saudiarabiaeast"` | Bootstrap uses an imported image instead of Saudi ACR Tasks. |
+| `bootstrap_location` | Option A/B: keep `"saudiarabiaeast"`. Option C: a region where ACR Tasks works, for example `"uaenorth"` | A/B use an imported image instead of Saudi ACR Tasks; C uses the upstream bootstrap build elsewhere. |
 | `root_parent_management_group_id` | Existing management-group ID, or `""` for Tenant Root Group | Choose the hierarchy parent; not a full resource ID. |
 | `subscription_ids` | Fill Management, Connectivity, Identity, and Security IDs | Replacements and placement depend on them. |
 | `bootstrap_subscription_id` | **Set** the management subscription ID (the file ships with `""`) | Avoid relying on the current Azure CLI subscription. |
 | `service_name`, `environment_name`, `postfix_number` | Keep `"alz"`, `"mgmt"`, `1`, or approved values | These also form the default repository names (`alz-mgmt`, `alz-mgmt-templates`) and the environments (`...-plan`, `...-apply`). Keep them when rerunning. |
 | `use_self_hosted_runners`, `use_private_networking` | Both `true` | Run workflows against private backend/registry endpoints. |
-| `runner_image_source_registry_uri` | Keep `"ghcr.io"` | Public registry the runner image is imported from; host name only. |
-| `runner_image_source_image` | Keep `"elkadeem/github-runner-aci:57a937f"`; pin by `@sha256:<digest>` after publishing | No registry hostname; an immutable digest is recommended. |
-| `runner_container_image_tag` | Keep `"57a937f"`, or use another version-specific destination tag | ACI and the import use the same destination repository/tag. Change the tag when updating image content. |
+| `runner_image_source_registry_uri` | A/B: keep `"ghcr.io"` (or your public registry). Option C: delete | Public registry the runner image is imported from; host name only. |
+| `runner_image_source_image` | A: keep `"elkadeem/github-runner-aci:57a937f"`; pin by `@sha256:<digest>` after publishing. B: your `repository:tag` / `repository@sha256:<digest>`. Option C: delete | No registry hostname; an immutable digest is recommended. |
+| `runner_container_image_tag` | A: keep `"57a937f"`. B: your version-specific tag. Option C: keep `"57a937f"` or delete | A/B: ACI and the import use the same destination repository/tag; change the tag when updating image content. C: the upstream Git ref that ACR Tasks builds. |
 | `allow_storage_access_from_my_ip` | `false` | Do not add a workstation public-IP exception. |
 | `virtual_network_address_space` and the two subnet prefixes | `10.250.0.0/24`, `10.250.0.0/26`, `10.250.0.64/26` after IPAM approval | Separate bootstrap addressing from the Saudi hub (`10.0.0.0/16`). `10.250.0.128/25` stays unallocated. |
 | `github_organization_name` | Organization name only, not a URL | The part of the URL after `github.com/`. |
 | `github_organization_domain_name` | Only for GHE.com data residency | Leave commented otherwise. |
 | `apply_approvers` | **Required: at least one** GitHub username, or `org/team-name` | See the warning below. |
 | Both PAT entries | Keep commented out | Use the environment variables from section 2. |
-| `bootstrap_module_version`, `starter_module_version`, `terraform_version` | `"v7.3.2"`, `"v17.7.0"`, `"1.14.9"` | Match the version-specific bootstrap and starter overlays. |
+| `bootstrap_module_version`, `starter_module_version`, `terraform_version` | `"v7.3.2"`, `"v17.7.0"`, `"1.14.9"` | Match the version-specific bootstrap and starter overlays (the bootstrap pin applies to every option). |
 | `iac_type`, `bootstrap_module_name`, `starter_module_name` | `"terraform"`, `"alz_github"`, `"platform_landing_zone"` | Retain the GitHub deployment mode. |
 
 > [!WARNING]
@@ -140,11 +215,9 @@ Open [inputs.yaml](config/inputs.yaml). Complete all entries, then save.
 
 Private networking is not air-gapped: the bootstrap includes NAT Gateway/public-IP egress. Runners need outbound HTTPS to GitHub, Entra ID, ARM, and package sources, plus private DNS/routing to backend storage and ACR. Preserve ACI subnet delegation and DNS links. `allow_storage_access_from_my_ip: false` does not give a workstation private connectivity; use the self-hosted runners for platform Terraform runs.
 
-### Runner image
+### Runner image (Options A and B)
 
-The default source is a **public GitHub Container Registry package**, `ghcr.io/elkadeem/github-runner-aci:57a937f`: the upstream [runner Dockerfile and scripts](https://github.com/Azure/avm-container-images-cicd-agents-and-runners/tree/57a937f/github-runner-aci) at commit `57a937f`, built for `linux/amd64` with **one change**: the build step `RUN ["pwsh", "InstallAgent.ps1"]` is replaced by `curl`/`jq`/`tar` doing the same thing (latest `actions-runner-linux-x64` release extracted in `/actions-runner`), because `pwsh` crashes under amd64 emulation on ARM64 build hosts. The runtime script `ConfigureAndRun.ps1` is unchanged. Building on a native amd64 host with the original Dockerfile should give an equivalent image (not tested here). It expects `GH_RUNNER_URL`, `GH_RUNNER_NAME`, `GH_RUNNER_GROUP` (runner groups only), and `GH_RUNNER_TOKEN`. The package must be **public**: the override imports anonymously and supports no registry credentials, so no PAT enters Terraform state. Another image must be a compatible Linux x64 GitHub runner image on a public registry; a plain Ubuntu or Azure CLI image is not sufficient.
-
-Publish the image before bootstrap, then replace the tag in `runner_image_source_image` with its digest (`@sha256:...`) so the import is immutable. The image is built from a moving base image and the current Azure CLI package, so a rebuild can differ.
+The image source, the image contract, and how to publish your own are described in [Bootstrap options](#bootstrap-options). The default is the **public** package `ghcr.io/elkadeem/github-runner-aci:57a937f`; pin it by digest once published. The package must be **public**: the override imports anonymously and supports no registry credentials, so no PAT enters Terraform state.
 
 The **bootstrap caller**, not the ACI identity, performs the import, and needs permission to import into the destination registry it creates (its creator and subscription `Owner`). Public-registry import to a registry with a private endpoint needs the destination to allow trusted services, which the bootstrap retains (`network_rule_bypass_option = "AzureServices"`, public access disabled); see [ACR image import prerequisites](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-import-images). The ACR service performs the import, so the source must be reachable from Azure's network, not from your workstation. No source credentials or registry admin account are added to Terraform.
 
@@ -261,16 +334,16 @@ env:
 
 GitHub has no Azure DevOps-style variable group. The setting must be in the `env:` block of **each of the three Terraform jobs** in the generated **templates repository**: the CI plan job in `ci-template.yaml`, and the plan and apply jobs in `cd-template.yaml` (separate jobs do not share it). The two other places you might try do **not** work: an `env:` block in the caller workflows (`ci.yaml`/`cd.yaml` in the platform repository) is not passed to the reusable template jobs, and a repository or organization Actions *variable* is only readable through the `vars` context, not exported as an environment variable. Never set the legacy `ARM_PROVIDER_ENHANCED_VALIDATION=false` alongside it (the provider rejects the combination). It does not bypass Azure Policy, RBAC, quota, or ARM validation, and it does not fix DNS geo-code metadata.
 
-Choose one delivery path:
+Choose one delivery path (these are separate from the bootstrap Options A, B, and C):
 
-### Option A: bake it in before bootstrap (recommended)
+### Delivery path 1: bake it in before bootstrap (recommended)
 
-[Prepare-BootstrapOverride.ps1](Prepare-BootstrapOverride.ps1) applies this fix when it prepares the pinned bootstrap `v7.3.2` override (section 7). Upstream's `v7.3.2` templates already contain an `env:` block beginning with `ARM_CLIENT_ID` in all three Terraform jobs; the script inserts the line above it and **fails unless it finds exactly three** (one in `ci-template.yaml`, two in `cd-template.yaml`). The override is required anyway for the image import, so there is no separate manual edit. The prepared folder is a full copy of upstream with its licenses and is ignored by Git (`temp/`).
+[Prepare-BootstrapOverride.ps1](Prepare-BootstrapOverride.ps1) applies this fix when it prepares the pinned bootstrap `v7.3.2` override (section 7), with or without the image-import overlay. Upstream's `v7.3.2` templates already contain an `env:` block beginning with `ARM_CLIENT_ID` in all three Terraform jobs; the script inserts the line above it and **fails unless it finds exactly three** (one in `ci-template.yaml`, two in `cd-template.yaml`). For Options A/B the override is required anyway for the image import, so there is no separate manual edit; for Option C use `-WorkflowFixOnly`, which adds only this fix and keeps the upstream ACR build task. The prepared folder is a full copy of upstream with its licenses and is ignored by Git (`temp/`).
 
 > [!NOTE]
 > The colleague's package pins the bootstrap commit `7887040f`, which is **one commit ahead of the `v7.3.2` release**. Use the tag unless you have reviewed that extra commit.
 
-### Option B: pull request after bootstrap (already-generated repositories)
+### Delivery path 2: pull request after bootstrap (already-generated repositories, or untouched upstream bootstrap)
 
 For a templates repository that was generated **without** the fix, open a pull request against `<organization>/<service>-<environment>-templates` (default `alz-mgmt-templates`) adding the same line to the three jobs in `.github/workflows/ci-template.yaml` and `cd-template.yaml`, and merge it **before** the first deliberate CI/CD run. Branch protection requires the pull request.
 
@@ -337,10 +410,11 @@ Before bootstrap, confirm:
 - [ ] Azure permissions/PIM, provider registrations, GitHub organization-owner rights, repository-name availability, and both PAT variables are ready.
 - [ ] The GitHub plan, repository visibility (public on Free), and outside-contributor workflow approval policy are approved.
 - [ ] `apply_approvers` contains real approvers.
-- [ ] Saudi bootstrap and platform placement, remaining cross-border dependencies, policy exceptions, SKUs/import availability, capacity, and address ranges are approved.
-- [ ] The published runner image exists on GHCR, is **public**, and (preferably) is pinned by digest in `inputs.yaml`; importing from outside Saudi Arabia is approved.
-- [ ] The pinned bootstrap override is prepared (section 7); any existing bootstrap state/cache has been inspected and backed up.
-- [ ] Provider-validation workaround delivery (Option A or B) is chosen.
+- [ ] A bootstrap option (A, B, or C) is chosen and `inputs.yaml` matches it: A/B keep Saudi bootstrap and the three image inputs; C sets another bootstrap region and has no import inputs.
+- [ ] Bootstrap and platform placement, remaining cross-border dependencies, policy exceptions, SKUs/availability (import for A/B, ACR Tasks for C), capacity, and address ranges are approved.
+- [ ] Options A/B: the published or own runner image exists on its registry, is **public**, and (preferably) is pinned by digest in `inputs.yaml`; importing from outside Saudi Arabia is approved.
+- [ ] Options A/B: the pinned bootstrap override is prepared (section 7). Option C: either `-WorkflowFixOnly` or the untouched upstream bootstrap is chosen. Any existing bootstrap state/cache has been inspected and backed up.
+- [ ] Provider-validation workaround delivery (delivery path 1 or 2) is chosen.
 - [ ] Bastion zones are `[]`; VPN and Bastion deployment are approved.
 - [ ] DDoS flag, plan-ID default, and both removal lists agree; any required MCAPS tags are on all three public IPs.
 - [ ] Monitoring, Defender, and resolver removals include dependent policy updates and approved alternatives.
@@ -349,7 +423,19 @@ Before bootstrap, confirm:
 
 ## 7. Bootstrap, then verify the exact workflow checkout
 
-### Prepare and select the bootstrap override
+Run bootstrap with the commands for the option you chose in [Bootstrap options](#bootstrap-options): **A or B** (custom bootstrap) or **C** (default bootstrap in another region). Every option needs the same terminal setup, which you must restore in a new terminal:
+
+```powershell
+Set-Location "D:\workarea\Source\alz\terraform"
+$targetFolderPath = ".\github\single-region-hub-and-spoke-vnet-with-nva"
+az login --tenant "<tenant-id>"
+az account set --subscription "<bootstrap-subscription-id>"
+$env:TF_VAR_github_personal_access_token = Read-Host "Bootstrap PAT (token 1)" -MaskInput
+$env:TF_VAR_github_runners_personal_access_token = Read-Host "Runner registration PAT (token 2)" -MaskInput
+Import-Module ALZ
+```
+
+### Options A and B: prepare the custom bootstrap and run it
 
 [Prepare-BootstrapOverride.ps1](Prepare-BootstrapOverride.ps1) materializes bootstrap `v7.3.2` at commit `ff0eecc8a98ea062ed5a6e6c772ecc1bee00b5b8`, preserves `.config` and relative module paths, applies the small [bootstrap overlay](config/bootstrap/), forwards the runner image inputs in the bootstrap's `module "azure"` call, and adds the location-validation fix to the workflow templates. It fails if the pinned layout, the single module call, or the three job `env:` blocks are not found as expected. The full upstream repository is not committed here. Preparation does not authenticate to Azure or deploy resources.
 
@@ -361,11 +447,9 @@ By default this creates the ignored `temp\bootstrap-import` folder. For an exist
 
 **Existing or failed bootstrap: preserve state before switching.** Back up the entire output securely, including state/backups, lock files, input files, and version metadata. ALZ `7.1.5` copies overrides to `output\bootstrap\local`; it does **not** migrate state from `output\bootstrap\v7.3.2`, and an existing `local` cache is not refreshed automatically. Do not apply against a new empty state when resources already exist. Reconcile the active bootstrap cache/backend and move or restore its state through a reviewed recovery procedure before selecting the new cache. If refreshing an existing local cache, copy only the reviewed overlay files to their matching paths while preserving state and generated inputs, then reinitialize and review the plan. Avoid blanket `-replaceFiles` because it also affects starter files.
 
-Changing bootstrap from UAE North to Saudi Arabia can change computed names and replace deployed resources, even after a failed run. Stop on unapproved replacements; this is not an in-place migration of a working UAE bootstrap.
+Changing the bootstrap region can change computed names and replace deployed resources, even after a failed run. Stop on unapproved replacements; this is not an in-place migration of a working bootstrap.
 
-### Run bootstrap
-
-Run this **one** command after preparation/preflight, with the selected `$targetFolderPath`, `$bootstrapOverride`, and both PAT variables still set.
+**Run this one command** after preparation/preflight, with the selected `$targetFolderPath`, `$bootstrapOverride`, and both PAT variables still set.
 
 ```powershell
 Deploy-Accelerator `
@@ -383,7 +467,7 @@ Review the plan before confirming apply: Saudi resources, the approved `10.250.0
 
 The import uses ARM `importImage` (`2023-07-01`), pulls anonymously from the public source `registryUri`, and waits for completion. `mode = "Force"` lets a retry restore the selected destination tag. ACI waits for import, `AcrPull`, private endpoint/DNS links, and NAT associations. RBAC/DNS propagation can still delay a live pull; inspect the actual error before retrying. No arbitrary sleep or fallback to ACR Tasks is used.
 
-Verify and maintain the image:
+Verify and maintain the image (Options A and B):
 
 - Inspect the destination repository/tag and compare its manifest digest with the intended source (for multi-platform images, distinguish the index digest from the selected platform manifest).
 - Confirm both ACI groups reference the **Saudi ACR login server** and pull successfully, and that both runners come online (below).
@@ -391,7 +475,45 @@ Verify and maintain the image:
 - For a new image, change the source digest/tag **and** use a new `runner_container_image_tag`. This updates the ACI image reference rather than silently overwriting the content behind an unchanged tag.
 - Import is an action, not continuous image-existence monitoring. If someone deletes the destination image outside Terraform, review a bootstrap-root plan using `-replace='module.azure.azapi_resource_action.agent_image_import[0]'`, then apply only that approved plan from the same initialized cache/state. Registry replacement also forces reimport. Destroying the action does not call an image-delete API; deleting the registry still deletes its contents.
 
-Offline checks (no Azure deployment): [tests/Invoke-BootstrapValidation.ps1](tests/Invoke-BootstrapValidation.ps1) validates the prepared root, the workflow fix, the import/ACI dependency graph, and mocked import lifecycle tests. They do not prove Saudi service availability or a real runner startup.
+Offline checks (no Azure deployment) run with the pinned Terraform executable:
+
+```powershell
+& "$targetFolderPath\tests\bootstrap\Invoke-BootstrapValidation.ps1" -TerraformPath "<path-to-terraform-1.14.9>"
+```
+
+They validate the prepared root, the workflow fix (including `-WorkflowFixOnly`), the import/ACI dependency graph, and mocked import lifecycle tests. They do not prove Saudi service availability or a real runner startup.
+
+### Option C: run the default bootstrap in another region
+
+Use this option when you set `bootstrap_location` to a region where ACR Tasks works (for example `uaenorth`) and deleted the two import inputs (section 3). There is no image-import code: ACR Tasks builds the runner image, as upstream intends. Choose one of two ways to deliver the provider-validation workflow fix (section 5):
+
+**C1 (recommended): upstream bootstrap plus only the workflow fix.** Prepare the override with `-WorkflowFixOnly`, then run bootstrap with it:
+
+```powershell
+$bootstrapOverride = & "$targetFolderPath\Prepare-BootstrapOverride.ps1" -WorkflowFixOnly
+Deploy-Accelerator `
+    -inputs "$targetFolderPath\config\inputs.yaml", "$targetFolderPath\config\platform-landing-zone.tfvars" `
+    -starterAdditionalFiles "$targetFolderPath\config\lib", `
+                            "$targetFolderPath\config\modules", `
+                            "$targetFolderPath\config\main.connectivity.hub.and.spoke.virtual.network.tf" `
+    -output "$targetFolderPath\output" `
+    -bootstrapModuleOverrideFolderPath $bootstrapOverride
+```
+
+**C2: completely untouched upstream bootstrap.** Omit the preparation and `-bootstrapModuleOverrideFolderPath`; ALZ downloads bootstrap `v7.3.2` itself, and you merge the workflow fix by pull request after bootstrap (delivery path 2 in section 5):
+
+```powershell
+Deploy-Accelerator `
+    -inputs "$targetFolderPath\config\inputs.yaml", "$targetFolderPath\config\platform-landing-zone.tfvars" `
+    -starterAdditionalFiles "$targetFolderPath\config\lib", `
+                            "$targetFolderPath\config\modules", `
+                            "$targetFolderPath\config\main.connectivity.hub.and.spoke.virtual.network.tf" `
+    -output "$targetFolderPath\output"
+```
+
+The state-preservation and additional-files notes above apply. Review bootstrap's plan: resources in the chosen bootstrap region, the approved `10.250.0.*` layout, private endpoints, the repositories and environments, and the upstream `image-build-task` with its run, which builds the image from the public upstream repository (ACR Tasks needs outbound access to GitHub). If the task run fails because ACR Tasks is unavailable in that region, pick another region or switch to Option A/B; do not enable public networking as a workaround. Confirm both ACI groups pull from the ACR in the chosen region and both runners come online.
+
+### Verify the workflow checkout (all options)
 
 After bootstrap:
 
@@ -471,8 +593,9 @@ These steps do not publish anything to the generated GitHub repositories; ongoin
 | SQL override rejects `"Disabled"` | Overrides use lowercase `"disabled"`; initiative parameters use `"Disabled"`. |
 | DNS policy cannot index region map | Keep full `saudiarabiaeast` in defaults, its `sae` map entry, and the actual Corp management-group key. |
 | DNS zones/links unexpectedly replaced | Preserve block names and instance keys; investigate rather than approve. |
-| ACR build task still appears | The override was omitted or ALZ reused an old local cache. Inspect the selected root, preserve state, and refresh only the reviewed overlay files. |
-| Image import fails | Check that the GHCR package is public (anonymous pull) and the tag/digest exists, the source host is reachable from Azure, the caller can import into the destination, trusted-service access is enabled, and Saudi import availability. Do not enable public ACR access or fall back to Tasks silently. |
+| ACR build task still appears (Options A/B) | The override was omitted or ALZ reused an old local cache. Inspect the selected root, preserve state, and refresh only the reviewed overlay files. |
+| ACR build task or its run fails (Option C) | ACR Tasks is unavailable or restricted in that region, or it cannot reach the upstream repository. Choose a region where it works or use Option A/B; do not enable public networking as a shortcut. |
+| Image import fails (Options A/B) | Check that the GHCR package (or your public image) allows anonymous pull and the tag/digest exists, the source host is reachable from Azure, the caller can import into the destination, trusted-service access is enabled, and Saudi import availability. Do not enable public ACR access or fall back to Tasks silently. |
 | ACI zone error | Check zone support; if approved, set `runner_container_zone_support: false`; assess registry zone redundancy separately. |
 | Invalid Security placement | Supply its subscription ID or comment out the entire placement block for a three-subscription test. |
 | Region/SKU denied or unavailable | Check subscription access, policy, capacity, and zones with the workflow identity; approve design changes rather than silently relocating resources. |
@@ -502,7 +625,7 @@ Compared on 22 November 2026 with [moselim200/saudi-alz-github-hub-spoke-nva](ht
 | Policy-identity location | **Match.** `management_group_settings.location = "uaenorth"`; Saudi policy-resource locations are unchanged. |
 | NVA subnet | **Match.** `assign_generated_route_table = false`. Their explicit `route_table_*_enabled = true`, `nat_gateway = false`, and `default_outbound_access_enabled = false` equal this module's defaults, so there is no functional difference. |
 | Bootstrap | **Historical UAE match only**: that package used `uaenorth`. This scenario now targets Saudi bootstrap with image import; the colleague's result does not validate this change. The private-network layout, `allow_storage_access_from_my_ip: false`, explicit bootstrap subscription, and four distinct subscriptions still match. |
-| Provider validation | **Match.** `ARM_PROVIDER_ENHANCED_VALIDATION_LOCATIONS: "false"` in all three jobs (CI plan, CD plan, CD apply) via a patched bootstrap source; the launcher also clears the legacy variable. Option A here does the same from a pinned release tag. |
+| Provider validation | **Match.** `ARM_PROVIDER_ENHANCED_VALIDATION_LOCATIONS: "false"` in all three jobs (CI plan, CD plan, CD apply) via a patched bootstrap source; the launcher also clears the legacy variable. Delivery path 1 here does the same from a pinned release tag. |
 | Policy removals | **Differs, by design.** They remove only `Deploy-AzActivity-Log`, `Deploy-Diag-LogsCat`, and `Deploy-MDFC-Config-H224` at the root and keep the SQL and endpoint Defender assignments. This guide removes the broader Defender and workspace-dependent set; that is a security decision, not an error. They also omit the Defender guardrail parameter overrides (`policy_assignments_to_modify` for `platform` and `landingzones`) that this guide keeps. |
 | VPN gateway | **Not validated.** They set `primary_virtual_network_gateway_vpn_enabled = false` and their tfvars has no `virtual_network_gateways` block, so their deployment gives no evidence for this guide's VPN gateway. |
 | DDoS, Log Analytics, Private DNS Resolver | Same disabled profile; they report Azure rejected Resolver (and Log Analytics) in Saudi Arabia East. Recheck per subscription. |

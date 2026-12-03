@@ -8,7 +8,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
-$scenario = Split-Path -Parent $PSScriptRoot
+$scenario = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $terraform = (Get-Command $TerraformPath -ErrorAction Stop).Source
 $version = (& $terraform version -json | ConvertFrom-Json).terraform_version
 if ($LASTEXITCODE -ne 0 -or $version -ne "1.14.9") {
@@ -60,9 +60,34 @@ try {
 
   Invoke-Terraform (Join-Path $scenario "config\bootstrap") @("fmt", "-check", "-no-color")
   Invoke-Terraform $PSScriptRoot @("fmt", "-check", "-no-color")
-  $root = Join-Path $stage "alz\azuredevops"
+  $root = Join-Path $stage "alz\github"
   Invoke-Terraform $root @("init", "-backend=false", "-input=false", "-no-color")
   Invoke-Terraform $root @("validate", "-no-color")
+
+  $workflowFiles = Get-ChildItem (Join-Path $root "actions\terraform\templates\workflows") -Filter "*-template.yaml"
+  $fixCount = 0
+  foreach ($workflowFile in $workflowFiles) {
+    $fixCount += ([regex]::Matches((Get-Content $workflowFile.FullName -Raw), '(?m)^\s+ARM_PROVIDER_ENHANCED_VALIDATION_LOCATIONS: "false"\r?\n\s+ARM_CLIENT_ID:')).Count
+    if ((Get-Content $workflowFile.FullName -Raw) -match 'ARM_PROVIDER_ENHANCED_VALIDATION:') { throw "$($workflowFile.Name) sets the legacy validation variable." }
+  }
+  if ($fixCount -ne 3) { throw "Expected the location-validation fix in exactly 3 jobs, found $fixCount." }
+
+  # -WorkflowFixOnly keeps the upstream ACR build task and must not add the image-import overlay.
+  $onlyStage = "$stage-workflow-only"
+  $onlyParameters = @{ DestinationPath = $onlyStage; WorkflowFixOnly = $true }
+  if ($BootstrapRepositoryPath) { $onlyParameters.BootstrapRepositoryPath = $BootstrapRepositoryPath }
+  & (Join-Path $scenario "Prepare-BootstrapOverride.ps1") @onlyParameters | Out-Null
+  $onlyFix = 0
+  foreach ($workflowFile in Get-ChildItem (Join-Path $onlyStage "alz\github\actions\terraform\templates\workflows") -Filter "*-template.yaml") {
+    $onlyFix += ([regex]::Matches((Get-Content $workflowFile.FullName -Raw), '(?m)^\s+ARM_PROVIDER_ENHANCED_VALIDATION_LOCATIONS: "false"\r?\n\s+ARM_CLIENT_ID:')).Count
+  }
+  if ($onlyFix -ne 3) { throw "-WorkflowFixOnly must still patch exactly 3 jobs, found $onlyFix." }
+  if ((Get-Content (Join-Path $onlyStage "alz\github\main.tf") -Raw).Contains("agent_image_source_") -or
+    (Test-Path (Join-Path $onlyStage "alz\github\variables.image-import.tf")) -or
+    (Select-String -Path (Join-Path $onlyStage "modules\azure\container_registry.tf") -Pattern "agent_image_import" -Quiet) -or
+    -not (Select-String -Path (Join-Path $onlyStage "modules\azure\container_registry.tf") -Pattern "azurerm_container_registry_task" -Quiet)) {
+    throw "-WorkflowFixOnly must keep the upstream ACR build task and add no image-import code."
+  }
 
   $azure = Join-Path $stage "modules\azure"
   $tests = Join-Path $azure "tests"
@@ -120,8 +145,9 @@ try {
   if (-not $importReplacement -or "create" -notin $importReplacement.change.actions -or "delete" -notin $importReplacement.change.actions) {
     throw "Replacing the destination registry must force a fresh import."
   }
-  Write-Host "PASS: staged root, preparation safeguards, import/ACI dependency graph, and mocked lifecycle tests. No Azure operations were performed."
+  Write-Host "PASS: staged root, workflow fix, preparation safeguards, import/ACI dependency graph, and mocked lifecycle tests. No Azure operations were performed."
 } finally {
   if ($KeepStage) { Write-Host "Stage retained at $stage" }
   elseif (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+  if (-not $KeepStage -and (Test-Path "$stage-workflow-only")) { Remove-Item -LiteralPath "$stage-workflow-only" -Recurse -Force }
 }

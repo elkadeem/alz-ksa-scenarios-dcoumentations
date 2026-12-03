@@ -6,27 +6,108 @@ This is a configuration and deployment runbook, not proof of a successful Azure 
 
 This runbook is self-contained. You do not need to read or deploy another scenario first.
 
+## Contents
+
+- [1. Select the configuration and understand the regional split](#1-select-the-configuration-and-understand-the-regional-split)
+  - [Bootstrap options](#bootstrap-options)
+  - [Tracked source defaults](#tracked-source-defaults)
+- [2. Prepare permissions, tools, and Azure DevOps](#2-prepare-permissions-tools-and-azure-devops)
+  - [Azure prerequisites](#azure-prerequisites)
+  - [Tools and scenario generation](#tools-and-scenario-generation)
+  - [Two PATs](#two-pats)
+- [3. Edit config/inputs.yaml once](#3-edit-configinputsyaml-once)
+- [4. Edit config/platform-landing-zone.tfvars once](#4-edit-configplatform-landing-zonetfvars-once)
+  - [Regions, subscription placement, and resource flags](#regions-subscription-placement-and-resource-flags)
+  - [Policy defaults](#policy-defaults)
+  - [Policy modifications: Corp DNS and Defender guardrails](#policy-modifications-corp-dns-and-defender-guardrails)
+  - [MCAPS subscriptions with applied public-IP policies](#mcaps-subscriptions-with-applied-public-ip-policies)
+  - [Bastion, DNS, and addressing](#bastion-dns-and-addressing)
+  - [Existing deployment and protection implications](#existing-deployment-and-protection-implications)
+- [5. Edit each custom-library file once](#5-edit-each-custom-library-file-once)
+  - [root_custom.alz_archetype_override.yaml](#root_customalz_archetype_overrideyaml)
+  - [platform_custom.alz_archetype_override.yaml](#platform_customalz_archetype_overrideyaml)
+  - [landing_zones_custom.alz_archetype_override.yaml](#landing_zones_customalz_archetype_overrideyaml)
+  - [connectivity_custom.alz_archetype_override.yaml](#connectivity_customalz_archetype_overrideyaml)
+  - [Preserve the remaining library files](#preserve-the-remaining-library-files)
+- [6. Use the tracked network file and module overlay](#6-use-the-tracked-network-file-and-module-overlay)
+  - [New bootstrap or another configuration folder](#new-bootstrap-or-another-configuration-folder)
+  - [Existing generated repository: fallback delivery](#existing-generated-repository-fallback-delivery)
+- [7. Validate files and complete preflight](#7-validate-files-and-complete-preflight)
+  - [Source checks](#source-checks)
+  - [Authentication and design gates](#authentication-and-design-gates)
+- [8. Bootstrap, then verify the exact pipeline checkout](#8-bootstrap-then-verify-the-exact-pipeline-checkout)
+  - [Options A and B: prepare the custom bootstrap and run it](#options-a-and-b-prepare-the-custom-bootstrap-and-run-it)
+  - [Option C: run the default bootstrap in another region](#option-c-run-the-default-bootstrap-in-another-region)
+  - [Options A and B: verify and maintain the imported image](#options-a-and-b-verify-and-maintain-the-imported-image)
+  - [Verify the pipeline checkout (all options)](#verify-the-pipeline-checkout-all-options)
+  - [Platform apply acceptance checks](#platform-apply-acceptance-checks)
+- [9. Validate operations and maintain version control](#9-validate-operations-and-maintain-version-control)
+- [Troubleshooting](#troubleshooting)
+  - [AzureRM metadata rejects the Saudi location](#azurerm-metadata-rejects-the-saudi-location)
+- [Cross-check with a colleague's independent deployment](#cross-check-with-a-colleagues-independent-deployment)
+- [Historical test evidence and limits](#historical-test-evidence-and-limits)
+- [References](#references)
+
 ## 1. Select the configuration and understand the regional split
 
 Paths in this guide are relative to this scenario folder unless stated otherwise.
 
 | Component | Setting |
 | --- | --- |
-| Bootstrap resources, agents, registry, and Terraform backend | Saudi Arabia East: `saudiarabiaeast` |
+| Bootstrap resources, agents, registry, and Terraform backend | Saudi Arabia East: `saudiarabiaeast` (default, Options A/B); another region for Option C |
 | Regional platform landing-zone resources | Saudi Arabia East: `saudiarabiaeast` |
 | Policy-assignment managed identities | UAE North: `uaenorth` (identity-only exception; Saudi creation failed in two independent tests) |
 | Version control and pipelines | Azure DevOps Services |
 | Agents | Self-hosted Azure Container Instances (ACI) |
 | Bootstrap networking | Private endpoints and a dedicated VNet |
-| Pinned bootstrap / starter / Terraform | `v7.3.2` (local image-import override) / `v17.7.0` / `1.14.9` |
-
-**Why override bootstrap?** ACR Tasks image builds are reported not to work in the Saudi region. That does not establish that ACR itself is unavailable. This scenario replaces the build task with a server-side image import of the published agent image (`ghcr.io/elkadeem/azdo-agent-aci`, built unmodified from upstream commit `57a937f`) into the Saudi bootstrap ACR. ACI waits for successful import and pull authorization, not a build task. This is a scenario-specific override of bootstrap `v7.3.2`, not an upstream feature.
-
-**Availability is a deployment gate.** Verify Saudi ACR Premium, server-side import, ACI/private networking, storage replication, regional access, capacity, and zone support before execution. Import does not use ACR Tasks, but its regional availability is not certified by local tests. If import is also unavailable, stop and approve a different design; do not silently enable public networking or move resources elsewhere.
-
-**Data residency approval is still required.** The destination registry, agent execution, and backend now target Saudi Arabia. The source image can originate outside Saudi Arabia; Azure DevOps has its own organization data location, policy identities remain in UAE North, and storage replication must be reviewed separately. State and pipeline artifacts can contain sensitive infrastructure metadata. Private endpoints alone do not establish residency compliance.
+| Pinned bootstrap / starter / Terraform | `v7.3.2` (local image-import override for Options A/B; unmodified for Option C) / `v17.7.0` / `1.14.9` |
 
 The scenario does **not** deploy an NVA, vendor licenses, production spokes, an ExpressRoute circuit, or an on-premises VPN device. Those require separate work.
+
+### Bootstrap options
+
+The standard accelerator bootstrap builds the agent image with **ACR Tasks**, which is reported not to work in the Saudi region. That does not establish that ACR itself is unavailable, so this runbook offers three ways to proceed. Choose one **before** editing `config/inputs.yaml`: it determines `bootstrap_location`, the image inputs, and the bootstrap commands in section 8. The tracked files are set up for Option A.
+
+| Option | Bootstrap region | Bootstrap code | Agent image | Choose when |
+| --- | --- | --- | --- | --- |
+| **A. Custom bootstrap with the published public image** (default) | `saudiarabiaeast` | Local override of bootstrap `v7.3.2`, prepared by [Prepare-BootstrapOverride.ps1](Prepare-BootstrapOverride.ps1) | Imported by digest from the public package `ghcr.io/elkadeem/azdo-agent-aci` | You want bootstrap, agents, registry, and state in Saudi Arabia and accept an image source outside it |
+| **B. Custom bootstrap with your own image** | `saudiarabiaeast` | Same as A | A compatible image you publish to a **public** registry, imported anonymously | You maintain your own image or version, or do not want to depend on this repository's package |
+| **C. Default bootstrap in another region** | A region where ACR Tasks works, for example `uaenorth` | Unmodified upstream bootstrap; no override | Built by ACR Tasks in that region from the upstream Dockerfile | You prefer no custom bootstrap code and accept bootstrap resources, state, and agents outside Saudi Arabia |
+
+Options A and B use the same commands and differ only in three `inputs.yaml` values. Option C removes the custom bootstrap entirely. Microsoft-hosted agents (`use_self_hosted_agents: false`) avoid the registry but cannot use the private bootstrap network, so they are not covered here.
+
+**Option A: published public image.** No input change: the tracked [inputs.yaml](config/inputs.yaml) already selects it. ACR imports the image by digest from `ghcr.io/elkadeem/azdo-agent-aci` (tag `57a937f`), which is the upstream [agent Dockerfile and entrypoint](https://github.com/Azure/avm-container-images-cicd-agents-and-runners/tree/57a937f/azure-devops-agent-aci) at commit `57a937f` built unmodified for `linux/amd64`. The package must stay **public**.
+
+**Option B: your own image.** Publish a compatible Linux x64 agent image to a public registry that supports anonymous pulls (GHCR, Docker Hub, or another), then change three inputs:
+
+```yaml
+agent_image_source_registry_uri: "ghcr.io"                    # registry host name only
+agent_image_source_image: "<owner>/<image>@sha256:<digest>"   # or <owner>/<image>:<tag>; no hostname
+agent_container_image_tag: "<version>"                        # destination tag in the Saudi ACR
+```
+
+The image must follow the upstream contract (`AZP_URL`, `AZP_POOL`, `AZP_AGENT_NAME`, `AZP_TOKEN`, with PowerShell, Azure CLI, and Git); a plain Ubuntu or Azure CLI image is not sufficient. The override imports **anonymously**: private registries and registry credentials are not supported, because credentials would end up in Terraform state and the overlay would need extending. To build and publish from the upstream source:
+
+```powershell
+$src = Join-Path $env:TEMP "avm-agents"
+git clone https://github.com/Azure/avm-container-images-cicd-agents-and-runners.git $src
+git -C $src -c advice.detachedHead=false checkout 57a937f
+docker build --platform linux/amd64 -t "ghcr.io/<owner>/azdo-agent-aci:57a937f" "$src\azure-devops-agent-aci"
+gh auth refresh -h github.com -s write:packages
+gh auth token | docker login ghcr.io -u <owner> --password-stdin
+docker push "ghcr.io/<owner>/azdo-agent-aci:57a937f"
+docker buildx imagetools inspect "ghcr.io/<owner>/azdo-agent-aci:57a937f" --format '{{.Manifest.Digest}}'
+```
+
+Set the package to **public** (GitHub > Packages > the package > Package settings) and put its digest in `agent_image_source_image`. Use your registry's own login and push commands if you do not use GHCR. Image names must be lowercase. The image is built from a moving base image and the current Azure CLI package, so rebuilds differ; the digest pin keeps the import reproducible. This Dockerfile builds under amd64 emulation on an ARM64 Docker host.
+
+**Option C: default bootstrap in another region.** The upstream bootstrap builds the image with ACR Tasks, so bootstrap must run in a region where ACR Tasks and ACI work, for example UAE North. In `config/inputs.yaml`, set `bootstrap_location` to that region and delete (or comment out) the two import inputs `agent_image_source_registry_uri` and `agent_image_source_image`: the standard bootstrap does not declare them, and ALZ `7.1.5` ignores keys the bootstrap does not declare, so leftovers would be harmless but misleading. `agent_container_image_tag` is also an upstream input (the Git ref whose Dockerfile ACR Tasks builds); keep `"57a937f"` or delete it to use the same default. Keep `bootstrap_module_version: "v7.3.2"`. Do not run `Prepare-BootstrapOverride.ps1` and omit `-bootstrapModuleOverrideFolderPath`. The Saudi platform region and the UAE North policy identities are unchanged. Inherited allowed-location policies must permit the bootstrap region.
+
+**Gates for every option**
+
+- **Availability:** verify ACR Premium (needed for private networking), ACI and private networking, storage replication, regional access, capacity, and zone support in the chosen bootstrap region. Options A/B also need server-side image import in Saudi Arabia East, which local tests do not certify; if import is unavailable, stop and choose Option C or another design rather than enabling public networking. Option C also needs ACR Tasks in its region.
+- **Data residency approval:** with A/B the registry, agent execution, and backend are in Saudi Arabia, but the source image can originate outside it. With C the bootstrap resources, state, container images, and agent execution are also outside Saudi Arabia. In every option Azure DevOps has its own organization data location, policy identities remain in UAE North, and storage replication needs separate review. State and pipeline artifacts can contain sensitive infrastructure metadata, and private endpoints alone do not establish residency compliance.
+- **Switching options later:** changing the bootstrap region or bootstrap code on a deployed or partially deployed bootstrap changes computed names and the active bootstrap cache, and can replace resources. Preserve state as described in section 8 and review the plan; it is not an in-place migration.
 
 ### Tracked source defaults
 
@@ -69,9 +150,7 @@ Record the tenant and subscription IDs. Select an existing parent management gro
 
 Inherited allowed-location policies must permit Saudi bootstrap/platform resources and the UAE North policy-identity exception, or have approved scope-specific exemptions. Do not remove governance controls to bypass deployment errors.
 
-The default source is a **public GitHub Container Registry package**, `ghcr.io/elkadeem/azdo-agent-aci`, imported by index digest `sha256:009ad59e418003a0e4005b2b42477ae615b655e504c215f5de04919c9534fd54` (tag `57a937f`). It is the unmodified upstream [agent Dockerfile and entrypoint](https://github.com/Azure/avm-container-images-cicd-agents-and-runners/tree/57a937f/azure-devops-agent-aci) built for `linux/amd64`, and expects `AZP_URL`, `AZP_POOL`, `AZP_AGENT_NAME`, and `AZP_TOKEN`. The package must stay **public**: the override imports anonymously and supports no registry credentials, so no PAT enters Terraform state. To use another image, it must be a compatible Linux x64 Azure DevOps agent image on a public registry; a plain Ubuntu or Azure CLI image is not sufficient.
-
-The image was built from a moving base image and the current Azure CLI package, so a rebuild can differ. The digest pin makes the import reproducible; if the package tag is re-pushed, update the digest here and in `inputs.yaml`.
+**Options A and B (image import):** the image source, the image contract, and how to publish your own are described in [Bootstrap options](#bootstrap-options). The default is the **public** package `ghcr.io/elkadeem/azdo-agent-aci`, imported by index digest `sha256:009ad59e418003a0e4005b2b42477ae615b655e504c215f5de04919c9534fd54` (tag `57a937f`). The digest pin makes the import reproducible; if the package tag is re-pushed, update the digest here and in `inputs.yaml`.
 
 The **bootstrap caller**, not the ACI identity, performs the import, and needs permission to import into the destination registry it creates (it is the registry's creator and subscription `Owner`). Public-registry import to a registry with a private endpoint needs the destination to allow trusted services, which the bootstrap retains (`network_rule_bypass_option = "AzureServices"`, public access disabled); see [ACR image import prerequisites](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-import-images). The import is performed by the ACR service, so the source registry must be reachable from Azure's network, not from your workstation. No source credentials or registry admin account are added to Terraform. Confirm that importing from a registry outside Saudi Arabia is acceptable under your residency approval.
 
@@ -147,15 +226,15 @@ Open [inputs.yaml](config/inputs.yaml). Complete all these entries, then save. T
 
 | Entry | Required update | Reason |
 | --- | --- | --- |
-| `bootstrap_location` | Keep `"saudiarabiaeast"` | Bootstrap uses imported images instead of Saudi ACR Tasks. |
+| `bootstrap_location` | Option A/B: keep `"saudiarabiaeast"`. Option C: set a region where ACR Tasks works, for example `"uaenorth"` | A/B use an imported image instead of Saudi ACR Tasks; C uses the standard bootstrap elsewhere. |
 | `root_parent_management_group_id` | Existing management-group ID, or `""` for Tenant Root Group | Select the intended hierarchy parent; do not use a full resource ID. |
 | `subscription_ids` | Fill Management, Connectivity, Identity, and Security IDs | Replacements and subscription placement depend on them. |
 | `bootstrap_subscription_id` | Explicit management subscription ID | Avoid relying on the current CLI subscription. |
 | `service_name`, `environment_name`, `postfix_number` | Keep `"alz"`, `"mgmt"`, and `1`, or approved existing values | Preserve bootstrap names/state when rerunning. |
 | `use_self_hosted_agents`, `use_private_networking` | Both `true` | Run pipelines against private backend/registry endpoints. |
-| `agent_image_source_registry_uri` | Keep `"ghcr.io"` | Public registry the agent image is imported from; host name only. |
-| `agent_image_source_image` | Keep the published image pinned by digest, or use `repository:tag` / `repository@sha256:<digest>` | No registry hostname; an immutable digest is recommended. |
-| `agent_container_image_tag` | Keep `"57a937f"`, or use another version-specific destination tag | ACI and the import use the same destination repository/tag. Change the tag when updating image content. |
+| `agent_image_source_registry_uri` | A/B: keep `"ghcr.io"` (or your public registry). Option C: delete | Public registry the agent image is imported from; host name only. |
+| `agent_image_source_image` | A: keep the published image pinned by digest. B: your `repository:tag` / `repository@sha256:<digest>`. Option C: delete | No registry hostname; an immutable digest is recommended. |
+| `agent_container_image_tag` | A: keep `"57a937f"`. B: your version-specific tag. Option C: keep `"57a937f"` or delete | A/B: ACI and the import use the same destination repository/tag; change the tag when updating image content. C: the upstream Git ref that ACR Tasks builds. |
 | `virtual_network_address_space` | `"10.250.0.0/24"` after overlap approval | Separate bootstrap addressing from the Saudi hub. |
 | `virtual_network_subnet_address_prefix_container_instances` | `"10.250.0.0/26"` | Dedicated agent subnet. |
 | `virtual_network_subnet_address_prefix_private_endpoints` | `"10.250.0.64/26"` | Dedicated private endpoint subnet. |
@@ -164,7 +243,7 @@ Open [inputs.yaml](config/inputs.yaml). Complete all these entries, then save. T
 | `azure_devops_project_name` | Intended project name | Select the delivery project. |
 | `apply_approvers` | Approved organization user principal names | Retain the apply approval gate. |
 | Both PAT entries | Keep commented out | Use the environment variables from section 2. |
-| `bootstrap_module_version`, `starter_module_version`, `terraform_version` | `"v7.3.2"`, `"v17.7.0"`, `"1.14.9"` | Match the version-specific bootstrap and starter overlays. |
+| `bootstrap_module_version`, `starter_module_version`, `terraform_version` | `"v7.3.2"`, `"v17.7.0"`, `"1.14.9"` | Match the version-specific bootstrap and starter overlays (the bootstrap pin applies to every option). |
 | `iac_type`, `bootstrap_module_name`, `starter_module_name` | `"terraform"`, `"alz_azuredevops"`, `"platform_landing_zone"` | Retain the Azure DevOps deployment mode. |
 
 The four network keys to add together are:
@@ -184,7 +263,7 @@ Private networking is not air-gapped: the bootstrap includes NAT Gateway/public-
 
 `allow_storage_access_from_my_ip: false` does not provide private workstation connectivity. Administrative storage data-plane access needs approved private routing and DNS; use self-hosted pipelines for platform Terraform runs.
 
-The destination repository name remains the bootstrap's computed `container_image_name` (or its existing `resource_names` override); the source repository (`elkadeem/azdo-agent-aci`) has a different name. The override rejects a registry URI containing a scheme/path, a source image containing a hostname, and the legacy `"temp"` destination tag.
+The destination repository name remains the bootstrap's computed `container_image_name` (or its existing `resource_names` override); the source repository (`elkadeem/azdo-agent-aci` by default) has a different name. For Options A/B the override rejects a registry URI containing a scheme/path, a source image containing a hostname, and the legacy `"temp"` destination tag.
 
 ## 4. Edit `config/platform-landing-zone.tfvars` once
 
@@ -547,9 +626,10 @@ Before bootstrap, confirm:
 
 - [ ] Selected folder, subscription inputs/placements, bootstrap subscription, tenant, and parent management group agree.
 - [ ] Permissions/PIM, provider registrations, Azure DevOps rights, self-hosted concurrency, approvers, and PAT environment variables are ready.
-- [ ] Saudi bootstrap and platform placement, remaining cross-border dependencies, inherited policy exceptions, service/SKU/import availability, capacity, and address ranges are approved.
-- [ ] The published GHCR package is still **public** and its digest matches `inputs.yaml`; the destination registry allows trusted services; importing from outside Saudi Arabia is approved.
-- [ ] The pinned bootstrap override is prepared and selected; existing bootstrap state/cache has been inspected and backed up.
+- [ ] A bootstrap option (A, B, or C) is chosen and `inputs.yaml` matches it: A/B keep Saudi bootstrap and the three image inputs; C sets another bootstrap region and has no image inputs.
+- [ ] Bootstrap and platform placement, remaining cross-border dependencies, inherited policy exceptions, service/SKU availability (import for A/B, ACR Tasks for C), capacity, and address ranges are approved.
+- [ ] Options A/B: the published or own image is still **public**, its digest matches `inputs.yaml`, the destination registry allows trusted services, and importing from outside Saudi Arabia is approved.
+- [ ] Options A/B: the pinned bootstrap override is prepared and selected; existing bootstrap state/cache has been inspected and backed up. Option C: no override is passed.
 - [ ] Identity location is deliberate; changing it may replace assignments/identities and role assignments.
 - [ ] DDoS flag/default/both removal lists agree; VPN and Bastion deployment are approved.
 - [ ] Bastion host and public IP use `zones = []`; related replacement/access risks are approved.
@@ -560,7 +640,19 @@ Before bootstrap, confirm:
 
 ## 8. Bootstrap, then verify the exact pipeline checkout
 
-### Prepare and select the bootstrap override
+Run bootstrap with the commands for the option you chose in [Bootstrap options](#bootstrap-options): **A or B** (custom bootstrap) or **C** (default bootstrap in another region). Every option needs the same terminal setup, which you must restore in a new terminal:
+
+```powershell
+Set-Location "D:\workarea\Source\alz\terraform"
+$targetFolderPath = ".\devops\single-region-hub-and-spoke-vnet-with-nva"
+az login --tenant "<tenant-id>"
+az account set --subscription "<bootstrap-subscription-id>"
+$env:TF_VAR_azure_devops_personal_access_token = Read-Host "Bootstrap PAT (token 1)" -MaskInput
+$env:TF_VAR_azure_devops_agents_personal_access_token = Read-Host "Agent registration PAT (token 2)" -MaskInput
+Import-Module ALZ
+```
+
+### Options A and B: prepare the custom bootstrap and run it
 
 The [preparation script](Prepare-BootstrapOverride.ps1) materializes bootstrap `v7.3.2` at commit `ff0eecc8a98ea062ed5a6e6c772ecc1bee00b5b8`, preserves `.config` and relative module paths, applies the small [bootstrap overlay](config/bootstrap/), and forwards the image inputs in the bootstrap's `module "azure"` call (failing if that call is not found exactly once). The full upstream repository is not committed here. Preparation does not authenticate to Azure or deploy resources.
 
@@ -596,7 +688,24 @@ Bootstrap creates the delivery foundation, not the full platform deployment. Pro
 
 The import uses ARM `importImage` (`2023-07-01`), pulls anonymously from the public source `registryUri`, and waits for completion. `mode = "Force"` lets a retry restore the selected destination tag. ACI waits for import, `AcrPull`, private endpoint/DNS links, and NAT associations. RBAC/DNS propagation can still delay a live pull; inspect the actual error before retrying. No arbitrary sleep or fallback to ACR Tasks is used.
 
-### Verify and maintain the imported image
+### Option C: run the default bootstrap in another region
+
+Use this option when you set `bootstrap_location` to a region where ACR Tasks works (for example `uaenorth`) and deleted the two import inputs (section 3). Do **not** run `Prepare-BootstrapOverride.ps1` and do **not** pass `-bootstrapModuleOverrideFolderPath`: ALZ downloads the unmodified upstream bootstrap `v7.3.2` itself.
+
+```powershell
+Deploy-Accelerator `
+    -inputs "$targetFolderPath\config\inputs.yaml", "$targetFolderPath\config\platform-landing-zone.tfvars" `
+    -starterAdditionalFiles "$targetFolderPath\config\lib", `
+                            "$targetFolderPath\config\modules", `
+                            "$targetFolderPath\config\main.connectivity.hub.and.spoke.virtual.network.tf" `
+    -output "$targetFolderPath\output"
+```
+
+The additional-files behavior is the same as for Options A and B (above). Review bootstrap's plan: resources in the chosen bootstrap region, the approved `10.250.0.*` layout, private endpoints, intended permissions/subscription placement, and the upstream `image-build-task` with its run, which builds the image from the public upstream repository (ACR Tasks needs outbound access to GitHub). If the task run fails because ACR Tasks is unavailable in that region, pick another region or switch to Option A/B; do not enable public networking as a workaround. Protect output/state as described above, and rerun with the **same configuration/output and preserved state** after fixing a failure.
+
+After bootstrap, verify in the chosen region that both ACI groups pull from the bootstrap ACR and register online, as described under "Verify" below; the import-specific checks do not apply.
+
+### Options A and B: verify and maintain the imported image
 
 - Inspect the destination repository/tag and compare its manifest digest with the intended source (for multi-platform images, distinguish the index digest from the selected platform manifest).
 - Confirm both ACI groups reference the **Saudi ACR login server**, successfully pull, and register online in the intended Azure DevOps pool. Run a pipeline that accesses the private Terraform backend.
@@ -604,7 +713,15 @@ The import uses ARM `importImage` (`2023-07-01`), pulls anonymously from the pub
 - For a new image, change the source digest/tag **and** use a new `agent_container_image_tag`. This updates the ACI image reference rather than silently overwriting the content behind an unchanged tag.
 - Import is an action, not continuous image-existence monitoring. If someone deletes the destination image outside Terraform, review a bootstrap-root plan using `-replace='module.azure.azapi_resource_action.agent_image_import[0]'`, then apply only that approved plan from the same initialized cache/state. Do not run this in the platform root. Registry replacement also forces reimport. Destroying the action does not call an image-delete API; deleting the registry still deletes its contents.
 
-Local checks (no Azure deployment) are available through [Invoke-BootstrapValidation.ps1](tests/Invoke-BootstrapValidation.ps1). They validate the staged root, mocked import/ACI behavior, and preparation safeguards, not Saudi service availability or an agent's real startup.
+Local checks (no Azure deployment) run with the pinned Terraform executable:
+
+```powershell
+& "$targetFolderPath\tests\bootstrap\Invoke-BootstrapValidation.ps1" -TerraformPath "<path-to-terraform-1.14.9>"
+```
+
+They validate the staged root, mocked import/ACI behavior, and preparation safeguards, not Saudi service availability or an agent's real startup.
+
+### Verify the pipeline checkout (all options)
 
 In Azure DevOps:
 
@@ -694,8 +811,9 @@ Remove the temporary overlay only after a verified upstream release fixes the de
 | DNS links/zones unexpectedly replaced | Preserve block names and `for_each` keys; investigate the plan, do not approve. |
 | `BastionRegionAzNotSupported` | Set both Bastion host and public-IP zones to `[]`; inspect state/provisioning before recovering a failed existing host. Do not blindly delete/import. |
 | `randomization_factor` deprecation | Separate dependency warning, not the Bastion failure; review compatibility separately. |
-| ACR build task still appears | The override was omitted or ALZ reused an old local cache. Inspect the selected root, preserve state, and refresh only the reviewed overlay. |
-| Image import fails | Check that the GHCR package is public (anonymous pull), the digest exists, the source host is reachable from Azure, the caller can import into the destination, trusted-service access is enabled, and Saudi import availability. Do not enable public ACR access or fall back to Tasks silently. |
+| ACR build task still appears (Options A/B) | The override was omitted or ALZ reused an old local cache. Inspect the selected root, preserve state, and refresh only the reviewed overlay. |
+| ACR build task or its run fails (Option C) | ACR Tasks is unavailable or restricted in that region, or it cannot reach the upstream repository. Choose a region where it works or use Option A/B; do not enable public networking as a shortcut. |
+| Image import fails (Options A/B) | Check that the GHCR package (or your public image) allows anonymous pull, the digest exists, the source host is reachable from Azure, the caller can import into the destination, trusted-service access is enabled, and Saudi import availability. Do not enable public ACR access or fall back to Tasks silently. |
 | ACI zone error | Check support; if approved, set `agent_container_zone_support: false`. Assess `container_registry_zone_redundancy_enabled` separately. |
 | Agents offline / jobs queued | Check ACI logs, image pull, PAT/pool permissions, DNS/egress, pipeline authorization, and parallel-job capacity. |
 | Backend access denied/timed out | Check actual host identity roles, private endpoint approval, routing, and DNS; do not enable public access as a shortcut. |
