@@ -8,7 +8,7 @@
 # You can find them here: https://aka.ms/alz/acc/bootstrap/github/variables
 
 ## Decision 4: Bootstrap Resource Azure Region
-bootstrap_location: "uaenorth"
+bootstrap_location: "saudiarabiaeast"
 
 ## Decision 6: Parent Management Group
 root_parent_management_group_id: ""  # Leave empty to use Tenant Root Group
@@ -35,6 +35,11 @@ use_self_hosted_runners: true
 use_private_networking: true
 allow_storage_access_from_my_ip: false
 
+# Requires Prepare-BootstrapOverride.ps1 and -bootstrapModuleOverrideFolderPath.
+# The runner image is imported (no ACR build task) from this public GHCR package. Pin it by digest once published.
+runner_image_source_registry_uri: "ghcr.io"
+runner_image_source_image: "elkadeem/github-runner-aci:57a937f"
+runner_container_image_tag: "57a937f"
 # Example bootstrap ranges: approve against corporate, VPN, ExpressRoute and the Saudi hub (10.0.0.0/16) first.
 virtual_network_address_space: "10.250.0.0/24"
 virtual_network_subnet_address_prefix_container_instances: "10.250.0.0/26"
@@ -49,6 +54,7 @@ github_organization_name: "<github-organization>" # This is the section of the U
 apply_approvers: ["<github_user1>"] # list of approvers for the "apply" stage in GitHub Actions workflows. A list (array) of GitHub usernames or team slugs. For teams, use the format: "org/team-name", For individual users, use their GitHub username. EXAMPLE: apply_approvers: ["user1", "user2", "org/team-name"]
 
 # Version pins
+bootstrap_module_version: "v7.3.2"
 starter_module_version: "v17.7.0"
 terraform_version: "1.14.9"
 

@@ -8,7 +8,7 @@
 # You can find them here: https://aka.ms/alz/acc/bootstrap/azuredevops/variables
 
 ## Decision 4: Bootstrap Resource Azure Region
-bootstrap_location: "uaenorth"
+bootstrap_location: "saudiarabiaeast"
 
 ## Decision 6: Parent Management Group
 root_parent_management_group_id: ""  # Leave empty to use Tenant Root Group
@@ -34,6 +34,12 @@ postfix_number: 1
 use_self_hosted_agents: true
 use_private_networking: true
 
+# Requires Prepare-BootstrapOverride.ps1 and -bootstrapModuleOverrideFolderPath.
+# The agent image is imported (no ACR build task) from this public GHCR package, pinned by digest.
+agent_image_source_registry_uri: "ghcr.io"
+agent_image_source_image: "elkadeem/azdo-agent-aci@sha256:009ad59e418003a0e4005b2b42477ae615b655e504c215f5de04919c9534fd54"
+agent_container_image_tag: "57a937f"
+
 ## Decision 11: Version Control System Settings
 # azure_devops_personal_access_token: "<token-1>"  # Supply via environment variable TF_VAR_azure_devops_personal_access_token
 # azure_devops_agents_personal_access_token: "<token-2>"  # Supply via environment variable TF_VAR_azure_devops_agents_personal_access_token
@@ -42,6 +48,7 @@ azure_devops_project_name: "<azure-devops-project-name>"
 apply_approvers: ["<email-address>"]
 
 # Version pins
+bootstrap_module_version: "v7.3.2"
 starter_module_version: "v17.7.0"
 terraform_version: "1.14.9"
 
