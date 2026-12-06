@@ -12,7 +12,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 $commit = "ff0eecc8a98ea062ed5a6e6c772ecc1bee00b5b8" # Bootstrap v7.3.2
 $destination = [IO.Path]::GetFullPath($DestinationPath, $PWD.ProviderPath)
 $output = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "output"))
-if ($destination -eq $output -or $destination.StartsWith("$output\", [StringComparison]::OrdinalIgnoreCase)) {
+if ($destination -eq $output -or $destination.StartsWith("$output$([IO.Path]::DirectorySeparatorChar)", [StringComparison]::OrdinalIgnoreCase)) {
   throw "Do not prepare over deployment output. Use a separate empty staging directory."
 }
 if ((Test-Path $destination) -and (Get-ChildItem $destination -Force | Select-Object -First 1)) {
