@@ -217,7 +217,7 @@ Private networking is not air-gapped: the bootstrap includes NAT Gateway/public-
 
 ### Runner image (Options A and B)
 
-The image source, the image contract, and how to publish your own are described in [Bootstrap options](#bootstrap-options). The default is the **public** package `ghcr.io/elkadeem/github-runner-aci:57a937f`; pin it by digest once published. The package must be **public**: the override imports anonymously and supports no registry credentials, so no PAT enters Terraform state.
+The image source, the image contract, and how to publish your own are described in [Bootstrap options](#bootstrap-options). The default is the **public** package `ghcr.io/elkadeem/github-runner-aci:57a937f`; pin it by digest once published. The package must be **public**: the override imports anonymously and supports no registry credentials, so image import adds no registry PAT to Terraform state. The runner registration PAT is still stored in bootstrap state through ACI secure environment variables; protect state as credential-bearing data.
 
 The **bootstrap caller**, not the ACI identity, performs the import, and needs permission to import into the destination registry it creates (its creator and subscription `Owner`). Public-registry import to a registry with a private endpoint needs the destination to allow trusted services, which the bootstrap retains (`network_rule_bypass_option = "AzureServices"`, public access disabled); see [ACR image import prerequisites](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-import-images). The ACR service performs the import, so the source must be reachable from Azure's network, not from your workstation. No source credentials or registry admin account are added to Terraform.
 
