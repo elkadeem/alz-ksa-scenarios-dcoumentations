@@ -17,7 +17,7 @@ variable "runner_image_source_image" {
   nullable    = false
 
   validation {
-    condition     = !var.use_self_hosted_runners || can(regex("^[a-z0-9]+([._/-][a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$", var.runner_image_source_image))
+    condition     = !var.use_self_hosted_runners || (can(regex("^[a-z0-9]+([._/-][a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})$", var.runner_image_source_image)) && !can(regex("^[^/]*[.:][^/]*/|^localhost/", var.runner_image_source_image)))
     error_message = "runner_image_source_image must be repository:tag or repository@sha256:<64 lowercase hex characters>, without the registry hostname."
   }
 }
