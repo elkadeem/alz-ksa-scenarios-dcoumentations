@@ -23,13 +23,14 @@ The packages above are fixed, ready-to-run profiles. This repository is the **re
 
 - **Runbooks** that explain every Saudi-specific change, its reason, and its limits.
 - **Tracked source** for the configuration and module overlays, so changes can be reviewed and versioned.
-- **Cross-checks** of each runbook against the packages above. Those packages are treated as **test references, not the source of truth**.
-- For scenario 9, an **offline staged validation** (`tests\Invoke-StagedValidation.ps1`) that overlays the configuration on the pinned starter and runs `fmt`, `init`, `validate`, and mocked tests without Azure credentials.
+- **Cross-checks** of the NVA runbooks against the packages above. Those packages are treated as **test references, not the source of truth**.
+- For scenarios 6 and 9, an **offline staged validation** (`tests\Invoke-StagedValidation.ps1`) that overlays the configuration on the pinned starter and runs `fmt`, `init`, `validate`, and mocked tests without Azure credentials.
 
 ## Scenarios
 
 | Scenario | Azure DevOps | GitHub |
 | --- | --- | --- |
+| **6**: single-region hub and spoke VNet with Azure Firewall | [Runbook](devops/single-region-hub-and-spoke-vnet-with-azure-firewall/README.md) | Not provided |
 | **8**: single-region hub and spoke VNet with NVA | [Runbook](devops/single-region-hub-and-spoke-vnet-with-nva/README.md) | [Runbook](github/single-region-hub-and-spoke-vnet-with-nva/README.md) |
 | **9**: single-region Virtual WAN with NVA | [Runbook](devops/single-region-virtual-wan-with-nva/README.md) | [Runbook](github/single-region-virtual-wan-with-nva/README.md) |
 
@@ -40,18 +41,18 @@ devops\<scenario>\    Azure DevOps: README, config (inputs, tfvars, lib, modules
 github\<scenario>\    GitHub: README, config (inputs, tfvars, lib, modules), tests
 ```
 
-Each scenario's `config` folder is passed to the accelerator's `Deploy-Accelerator` command. The tfvars, library, and module overlay are shared between the two platforms; only `inputs.yaml` and the pipeline-specific steps differ.
+Each scenario's `config` folder is passed to the accelerator's `Deploy-Accelerator` command. For scenarios available on both platforms, the tfvars, library, and module overlay are shared; `inputs.yaml` and the pipeline-specific steps differ.
 
 ## Design summary
 
-- **Region split:** bootstrap resources (state, registry, agents or runners) and policy-assignment identities use **UAE North**, which may be changed to another region based on customer preference. Platform resources target **Saudi Arabia East**. Bootstrap data therefore leaves Saudi Arabia, which needs data-residency approval.
+- **Region split:** platform resources target **Saudi Arabia East** and policy-assignment identities use **UAE North**. Bootstrap location and image source vary by runbook; cross-region resources and external image sources require data-residency review.
 - **Saudi compatibility fixes:** a patched Private DNS module (the upstream region metadata has no Backup DNS code for Saudi Arabia East, so `sae` is supplied), a matching Corp DNS policy parameter, Bastion zones disabled, and a location-only AzureRM validation setting in the pipelines.
-- **Reduced baseline:** central monitoring, automatic Defender enablement, DDoS, Azure Firewall, and the Private DNS Resolver are off in the tracked source; each runbook states how to re-enable them and the dependent policy changes.
+- **Reduced baseline:** central monitoring, automatic Defender enablement, DDoS and the Private DNS Resolver are off in the tracked source. Azure Firewall is enabled in scenario 6 and disabled in the NVA scenarios; consult each runbook for related policy and service considerations.
 - **Pinned versions:** ALZ module `7.1.5`, starter `v17.7.0`, Terraform `1.14.9`, bootstrap `v7.3.2`.
 
 ## Important limits
 
-- These are **reduced NVA-ready foundations**, not deployed appliances, and **not production-ready baselines**. No NVA, license, spoke workload, or traffic routing to an appliance is created.
-- The runbooks in this repository have **not been verified by an Azure deployment**. The scenario 9 offline validation uses mocked providers and does not prove regional availability, policy acceptance, quota, or RBAC.
-- Service availability in Saudi Arabia East is subscription-specific. Recheck it before every deployment. The VPN gateway setting in both scenarios is not validated by any known deployment.
+- These are **reduced, not production-ready baselines**. Scenario 6 configures Azure Firewall; scenarios 8 and 9 are NVA-ready foundations without a deployed appliance or license. Spoke workloads and end-to-end traffic validation are not included.
+- The runbooks in this repository have **not been verified by an Azure deployment**. Offline validation uses mocked providers and does not prove regional availability, policy acceptance, quota, or RBAC.
+- Service availability in Saudi Arabia East is subscription-specific. Recheck it before every deployment. The VPN gateway setting is not validated by any known deployment.
 - Do not commit tokens, state files, plans, or generated output. The `.gitignore` files exclude them, but they cannot detect secrets inside valid source files.
