@@ -47,7 +47,7 @@ Each scenario's `config` folder is passed to the accelerator's `Deploy-Accelerat
 
 - **Region split:** platform resources target **Saudi Arabia East** and policy-assignment identities use **UAE North**. Bootstrap location and image source vary by runbook; cross-region resources and external image sources require data-residency review.
 - **Saudi compatibility fixes:** a patched Private DNS module (the upstream region metadata has no Backup DNS code for Saudi Arabia East, so `sae` is supplied), a matching Corp DNS policy parameter, Bastion zones disabled, and a location-only AzureRM validation setting in the pipelines.
-- **Reduced baseline:** central monitoring, automatic Defender enablement, DDoS and the Private DNS Resolver are off in the tracked source. Azure Firewall is enabled in scenario 6 and disabled in the NVA scenarios; consult each runbook for related policy and service considerations.
+- **Reduced baseline:** central monitoring, automatic Defender enablement and DDoS are off in the tracked source. Azure Firewall and Private DNS Resolver are enabled in scenario 6 and disabled in the NVA scenarios; consult each runbook for related policy and service considerations.
 - **Pinned versions:** ALZ module `7.1.5`, starter `v17.7.0`, Terraform `1.14.9`, bootstrap `v7.3.2`.
 
 ## Important limits

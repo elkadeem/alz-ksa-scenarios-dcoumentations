@@ -128,7 +128,8 @@ run "saudi_firewall_profile" {
   assert {
     condition = (
       module.config.outputs.hub_virtual_networks.primary.enabled_resources.private_dns_zones &&
-      !module.config.outputs.hub_virtual_networks.primary.enabled_resources.private_dns_resolver &&
+      module.config.outputs.hub_virtual_networks.primary.enabled_resources.private_dns_resolver &&
+      module.config.outputs.hub_virtual_networks.primary.private_dns_resolver.subnet_address_prefix == "10.0.0.160/28" &&
       !module.config.outputs.hub_virtual_networks.primary.enabled_resources.virtual_network_gateway_express_route &&
       module.config.outputs.hub_virtual_networks.primary.enabled_resources.virtual_network_gateway_vpn &&
       module.config.outputs.hub_virtual_networks.primary.enabled_resources.bastion &&
@@ -143,10 +144,11 @@ run "saudi_firewall_profile" {
     condition = (
       length(module.hub_and_spoke_vnet[0].firewall_resource_ids) == 1 &&
       length(module.hub_and_spoke_vnet[0].firewall_policies) == 1 &&
+      length(module.hub_and_spoke_vnet[0].dns_resolver_resource_ids) == 1 &&
       length(module.hub_and_spoke_vnet[0].route_tables_user_subnets) == 1 &&
       length(module.hub_and_spoke_vnet[0].route_tables_firewall) == 1
     )
-    error_message = "The generated topology must include the firewall, policy, and both route tables."
+    error_message = "The generated topology must include the firewall, policy, DNS resolver, and both route tables."
   }
 }
 

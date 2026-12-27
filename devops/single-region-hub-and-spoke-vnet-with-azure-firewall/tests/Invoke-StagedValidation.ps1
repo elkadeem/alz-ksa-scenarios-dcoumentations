@@ -75,6 +75,23 @@ try {
     if ($event.type -eq "diagnostic") { Write-Host ($event.diagnostic | ConvertTo-Json -Depth 10) }
   }
   if ($testExit -ne 0) { throw "Terraform mocked tests failed (exit $testExit)." }
+  $profilePlan = $events | Where-Object { $_.type -eq "test_plan" -and $_.'@testrun' -eq "saudi_firewall_profile" }
+  if (-not $profilePlan) { throw "Missing Saudi profile test plan." }
+  $changes = @($profilePlan.test_plan.resource_changes)
+  $resolvers = @($changes | Where-Object { $_.type -eq "azurerm_private_dns_resolver" })
+  $endpoints = @($changes | Where-Object { $_.type -eq "azurerm_private_dns_resolver_inbound_endpoint" })
+  $outbound = @($changes | Where-Object { $_.type -eq "azurerm_private_dns_resolver_outbound_endpoint" })
+  $policies = @($changes | Where-Object { $_.type -eq "azurerm_firewall_policy" })
+  if ($resolvers.Count -ne 1 -or $resolvers[0].change.after.location -ne "saudiarabiaeast" -or
+      $endpoints.Count -ne 1 -or $endpoints[0].change.after.ip_configurations[0].private_ip_address -ne "10.0.0.164" -or
+      $endpoints[0].change.after.ip_configurations[0].private_ip_allocation_method -ne "Static" -or $outbound.Count -ne 0) {
+    throw "Expected a Saudi DNS resolver with a static inbound endpoint and no outbound endpoint."
+  }
+  if ($policies.Count -ne 1 -or -not $policies[0].change.after.dns[0].proxy_enabled -or
+      @($policies[0].change.after.dns[0].servers).Count -ne 1 -or
+      $policies[0].change.after.dns[0].servers[0] -ne "10.0.0.164") {
+    throw "The firewall DNS proxy must forward to the resolver inbound endpoint."
+  }
   $routePlan = $events | Where-Object { $_.type -eq "test_plan" -and $_.'@testrun' -eq "firewall_route_wiring" }
   $policyPlan = $events | Where-Object { $_.type -eq "test_plan" -and $_.'@testrun' -eq "firewall_policy_wiring" }
   if (-not $routePlan -or -not $policyPlan) { throw "Missing firewall wiring test plans." }
