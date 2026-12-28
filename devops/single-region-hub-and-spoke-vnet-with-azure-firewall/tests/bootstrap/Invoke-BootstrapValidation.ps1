@@ -42,6 +42,11 @@ try {
   if ($BootstrapRepositoryPath) { $parameters.BootstrapRepositoryPath = $BootstrapRepositoryPath }
   & (Join-Path $scenario "Prepare-BootstrapOverride.ps1") @parameters | Out-Null
 
+  $resourceProviders = Get-Content (Join-Path $stage "modules\azure\resource_providers.tf") -Raw
+  if (-not $resourceProviders.Contains('setsubtract(toset(var.resource_providers), toset(["Microsoft.CustomProviders"]))')) {
+    throw "The bootstrap provider-registration loop must exclude Microsoft.CustomProviders."
+  }
+
   $metadata = Join-Path $stage ".config\ALZ-Powershell.config.json"
   $before = (Get-FileHash $metadata).Hash
   $sentinel = Join-Path $stage "terraform.tfstate"

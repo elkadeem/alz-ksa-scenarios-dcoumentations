@@ -40,8 +40,8 @@ use_private_networking: true
 #   C: default bootstrap in another region where ACR Tasks works: set bootstrap_location to that region,
 #      delete the two *_image_source_* values, and run Deploy-Accelerator without the override.
 agent_image_source_registry_uri: "ghcr.io"
-agent_image_source_image: "elkadeem/azdo-agent-aci@sha256:009ad59e418003a0e4005b2b42477ae615b655e504c215f5de04919c9534fd54"
-agent_container_image_tag: "57a937f"
+agent_image_source_image: "elkadeem/azdo-agent-aci@sha256:06f0689127f9e02fcc64ec9df1d7a7399fc441934abca1cd1a07d41eb7fe751b"
+agent_container_image_tag: "57a937f-lf"
 
 ## Decision 11: Version Control System Settings
 # azure_devops_personal_access_token: "<token-1>"  # Supply via environment variable TF_VAR_azure_devops_personal_access_token

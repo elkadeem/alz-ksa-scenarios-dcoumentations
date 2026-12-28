@@ -11,9 +11,9 @@ variable "agent_image_source_registry_uri" {
 }
 
 variable "agent_image_source_image" {
-  description = "Source repository:tag or repository@sha256:digest, without a registry hostname. Defaults to the published upstream agent image (commit 57a937f), pinned by index digest."
+  description = "Source repository:tag or repository@sha256:digest, without a registry hostname. Defaults to the published agent image based on upstream commit 57a937f with LF normalization, pinned by index digest."
   type        = string
-  default     = "elkadeem/azdo-agent-aci@sha256:009ad59e418003a0e4005b2b42477ae615b655e504c215f5de04919c9534fd54"
+  default     = "elkadeem/azdo-agent-aci@sha256:06f0689127f9e02fcc64ec9df1d7a7399fc441934abca1cd1a07d41eb7fe751b"
   nullable    = false
 
   validation {

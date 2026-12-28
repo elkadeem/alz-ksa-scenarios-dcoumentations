@@ -50,22 +50,35 @@ $files = @{
   "container_registry.tf" = @("modules\azure\container_registry.tf")
   "container_instances.tf" = @("modules\azure\container_instances.tf")
 }
-foreach ($required in @(".config\ALZ-Powershell.config.json", "alz\azuredevops\main.tf", "modules\azure\container_registry.tf", "modules\azure\container_instances.tf")) {
+foreach ($required in @(".config\ALZ-Powershell.config.json", "alz\azuredevops\main.tf", "modules\azure\resource_providers.tf", "modules\azure\container_registry.tf", "modules\azure\container_instances.tf")) {
   if (-not (Test-Path (Join-Path $destination $required) -PathType Leaf)) {
     throw "Pinned bootstrap layout is missing $required. No overlay has been applied."
   }
 }
 $mainPath = Join-Path $destination "alz\azuredevops\main.tf"
+$resourceProvidersPath = Join-Path $destination "modules\azure\resource_providers.tf"
 $mainText = [IO.File]::ReadAllText($mainPath)
+$resourceProvidersText = [IO.File]::ReadAllText($resourceProvidersPath)
 $callPattern = '(?m)^module "azure" \{(?<nl>\r?\n)'
+$providerLoop = "for resource_provider in var.resource_providers :"
 if ([regex]::Matches($mainText, $callPattern).Count -ne 1 -or $mainText.Contains("agent_image_source_")) {
   throw "Expected exactly one unpatched module ""azure"" call in alz\azuredevops\main.tf. No overlay has been applied."
+}
+if ([regex]::Matches($resourceProvidersText, [regex]::Escape($providerLoop)).Count -ne 1) {
+  throw "Expected exactly one resource provider registration loop in modules\azure\resource_providers.tf. No overlay has been applied."
 }
 foreach ($file in $files.Keys) {
   foreach ($target in $files[$file]) {
     Copy-Item (Join-Path $overlay $file) (Join-Path $destination $target) -Force
   }
 }
+
+# Microsoft.CustomProviders is no longer allowed by Azure provider-registration policy.
+$resourceProvidersText = $resourceProvidersText.Replace(
+  $providerLoop,
+  'for resource_provider in setsubtract(toset(var.resource_providers), toset(["Microsoft.CustomProviders"])) :'
+)
+[IO.File]::WriteAllText($resourceProvidersPath, $resourceProvidersText, [Text.UTF8Encoding]::new($false))
 
 # Terraform override files do not merge module arguments, so forward the inputs in the module call itself.
 $mainText = [regex]::Replace($mainText, $callPattern, {

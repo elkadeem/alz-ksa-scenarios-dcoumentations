@@ -76,7 +76,7 @@ The standard accelerator bootstrap builds the agent image with **ACR Tasks**, wh
 
 Options A and B use the same commands and differ only in three `inputs.yaml` values. Option C removes the custom bootstrap entirely. Microsoft-hosted agents (`use_self_hosted_agents: false`) avoid the registry but cannot use the private bootstrap network, so they are not covered here.
 
-**Option A: published public image.** No input change: the tracked [inputs.yaml](config/inputs.yaml) already selects it. ACR imports the image by digest from `ghcr.io/elkadeem/azdo-agent-aci` (tag `57a937f`), which is the upstream [agent Dockerfile and entrypoint](https://github.com/Azure/avm-container-images-cicd-agents-and-runners/tree/57a937f/azure-devops-agent-aci) at commit `57a937f` built unmodified for `linux/amd64`. The package must stay **public**.
+**Option A: published public image.** No input change: the tracked [inputs.yaml](config/inputs.yaml) already selects it. ACR imports `ghcr.io/elkadeem/azdo-agent-aci:57a937f-lf` by digest. It builds the upstream [agent source](https://github.com/Azure/avm-container-images-cicd-agents-and-runners/tree/57a937f/azure-devops-agent-aci) at commit `57a937f` for `linux/amd64`, with a Dockerfile step to normalize `start.sh` to LF and check its syntax. The package must stay **public**. An existing deployment still using the old digest must import the new image and recreate its agents through a reviewed bootstrap plan; changing this file alone does not update running containers.
 
 **Option B: your own image.** Publish a compatible Linux x64 agent image to a public registry that supports anonymous pulls (GHCR, Docker Hub, or another), then change three inputs:
 
@@ -90,18 +90,30 @@ The image must follow the upstream contract (`AZP_URL`, `AZP_POOL`, `AZP_AGENT_N
 
 ```powershell
 $src = Join-Path $env:TEMP "avm-agents"
-git clone https://github.com/Azure/avm-container-images-cicd-agents-and-runners.git $src
-git -C $src -c advice.detachedHead=false checkout 57a937f
-docker build --platform linux/amd64 -t "ghcr.io/<owner>/azdo-agent-aci:57a937f" "$src\azure-devops-agent-aci"
+git -c core.autocrlf=false clone https://github.com/Azure/avm-container-images-cicd-agents-and-runners.git $src
+if ($LASTEXITCODE -ne 0) { throw "Clone failed" }
+git -C $src -c core.autocrlf=false -c advice.detachedHead=false checkout 57a937f
+if ($LASTEXITCODE -ne 0) { throw "Checkout failed" }
+$dockerfile = Join-Path $src "azure-devops-agent-aci\Dockerfile"
+$content = [IO.File]::ReadAllText($dockerfile)
+if (-not $content.Contains('RUN chmod +x start.sh')) { throw "Unexpected upstream Dockerfile" }
+$content = $content.Replace('RUN chmod +x start.sh', "RUN sed -i 's/\r$//' start.sh && chmod +x start.sh && bash -n start.sh")
+[IO.File]::WriteAllText($dockerfile, $content, [Text.UTF8Encoding]::new($false))
+docker build --platform linux/amd64 -t "ghcr.io/<owner>/azdo-agent-aci:57a937f-lf" "$src\azure-devops-agent-aci"
+if ($LASTEXITCODE -ne 0) { throw "Image build failed" }
+$result = docker run --rm --platform linux/amd64 "ghcr.io/<owner>/azdo-agent-aci:57a937f-lf" 2>&1
+if ($LASTEXITCODE -ne 1 -or ($result -join " ") -notmatch 'error: missing AZP_URL environment variable') {
+  throw "Image entrypoint smoke test failed: $result"
+}
 gh auth refresh -h github.com -s write:packages
 gh auth token | docker login ghcr.io -u <owner> --password-stdin
-docker push "ghcr.io/<owner>/azdo-agent-aci:57a937f"
-docker buildx imagetools inspect "ghcr.io/<owner>/azdo-agent-aci:57a937f" --format '{{.Manifest.Digest}}'
+docker push "ghcr.io/<owner>/azdo-agent-aci:57a937f-lf"
+docker buildx imagetools inspect "ghcr.io/<owner>/azdo-agent-aci:57a937f-lf" --format '{{.Manifest.Digest}}'
 ```
 
 Set the package to **public** (GitHub > Packages > the package > Package settings) and put its digest in `agent_image_source_image`. Use your registry's own login and push commands if you do not use GHCR. Image names must be lowercase. The image is built from a moving base image and the current Azure CLI package, so rebuilds differ; the digest pin keeps the import reproducible. This Dockerfile builds under amd64 emulation on an ARM64 Docker host.
 
-**Option C: default bootstrap in another region.** The upstream bootstrap builds the image with ACR Tasks, so bootstrap must run in a region where ACR Tasks and ACI work, for example UAE North. In `config/inputs.yaml`, set `bootstrap_location` to that region and delete (or comment out) the two import inputs `agent_image_source_registry_uri` and `agent_image_source_image`: the standard bootstrap does not declare them, and ALZ `7.1.5` ignores keys the bootstrap does not declare, so leftovers would be harmless but misleading. `agent_container_image_tag` is also an upstream input (the Git ref whose Dockerfile ACR Tasks builds); keep `"57a937f"` or delete it to use the same default. Keep `bootstrap_module_version: "v7.3.2"`. Do not run `Prepare-BootstrapOverride.ps1` and omit `-bootstrapModuleOverrideFolderPath`. The Saudi platform region and the UAE North policy identities are unchanged. Inherited allowed-location policies must permit the bootstrap region.
+**Option C: default bootstrap in another region.** The upstream bootstrap builds the image with ACR Tasks, so bootstrap must run in a region where ACR Tasks and ACI work, for example UAE North. In `config/inputs.yaml`, set `bootstrap_location` to that region and delete (or comment out) the two import inputs `agent_image_source_registry_uri` and `agent_image_source_image`: the standard bootstrap does not declare them, and ALZ `7.1.5` ignores keys the bootstrap does not declare, so leftovers would be harmless but misleading. `agent_container_image_tag` is also an upstream input (the Git ref whose Dockerfile ACR Tasks builds); set `"57a937f"` or delete it to use the same default. Keep `bootstrap_module_version: "v7.3.2"`. Do not run `Prepare-BootstrapOverride.ps1` and omit `-bootstrapModuleOverrideFolderPath`. The Saudi platform region and the UAE North policy identities are unchanged. Inherited allowed-location policies must permit the bootstrap region.
 
 **Gates for every option**
 
@@ -150,7 +162,7 @@ Record the tenant and subscription IDs. Select an existing parent management gro
 
 Inherited allowed-location policies must permit Saudi bootstrap/platform resources and the UAE North policy-identity exception, or have approved scope-specific exemptions. Do not remove governance controls to bypass deployment errors.
 
-**Options A and B (image import):** the image source, the image contract, and how to publish your own are described in [Bootstrap options](#bootstrap-options). The default is the **public** package `ghcr.io/elkadeem/azdo-agent-aci`, imported by index digest `sha256:009ad59e418003a0e4005b2b42477ae615b655e504c215f5de04919c9534fd54` (tag `57a937f`). The digest pin makes the import reproducible; if the package tag is re-pushed, update the digest here and in `inputs.yaml`.
+**Options A and B (image import):** the image source, the image contract, and how to publish your own are described in [Bootstrap options](#bootstrap-options). The default is the **public** package `ghcr.io/elkadeem/azdo-agent-aci`, imported by index digest `sha256:06f0689127f9e02fcc64ec9df1d7a7399fc441934abca1cd1a07d41eb7fe751b` (tag `57a937f-lf`). The digest pin makes the import reproducible; if the package tag is re-pushed, update the digest here and in `inputs.yaml`.
 
 The **bootstrap caller**, not the ACI identity, performs the import, and needs permission to import into the destination registry it creates (it is the registry's creator and subscription `Owner`). Public-registry import to a registry with a private endpoint needs the destination to allow trusted services, which the bootstrap retains (`network_rule_bypass_option = "AzureServices"`, public access disabled); see [ACR image import prerequisites](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-import-images). The import is performed by the ACR service, so the source registry must be reachable from Azure's network, not from your workstation. No source credentials or registry admin account are added to Terraform. Confirm that importing from a registry outside Saudi Arabia is acceptable under your residency approval.
 
@@ -234,7 +246,7 @@ Open [inputs.yaml](config/inputs.yaml). Complete all these entries, then save. T
 | `use_self_hosted_agents`, `use_private_networking` | Both `true` | Run pipelines against private backend/registry endpoints. |
 | `agent_image_source_registry_uri` | A/B: keep `"ghcr.io"` (or your public registry). Option C: delete | Public registry the agent image is imported from; host name only. |
 | `agent_image_source_image` | A: keep the published image pinned by digest. B: your `repository:tag` / `repository@sha256:<digest>`. Option C: delete | No registry hostname; an immutable digest is recommended. |
-| `agent_container_image_tag` | A: keep `"57a937f"`. B: your version-specific tag. Option C: keep `"57a937f"` or delete | A/B: ACI and the import use the same destination repository/tag; change the tag when updating image content. C: the upstream Git ref that ACR Tasks builds. |
+| `agent_container_image_tag` | A: keep `"57a937f-lf"`. B: your version-specific tag. Option C: set `"57a937f"` or delete | A/B: ACI and the import use the same destination repository/tag; change the tag when updating image content. C: the upstream Git ref that ACR Tasks builds. |
 | `virtual_network_address_space` | `"10.250.0.0/24"` after overlap approval | Separate bootstrap addressing from the Saudi hub. |
 | `virtual_network_subnet_address_prefix_container_instances` | `"10.250.0.0/26"` | Dedicated agent subnet. |
 | `virtual_network_subnet_address_prefix_private_endpoints` | `"10.250.0.64/26"` | Dedicated private endpoint subnet. |

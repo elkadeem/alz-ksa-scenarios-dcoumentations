@@ -80,7 +80,7 @@ variables {
   agent_container_instance_managed_identity_name      = "agent"
   agent_organization_url                              = "https://dev.azure.com/example"
   agent_image_source_registry_uri                     = "ghcr.io"
-  agent_image_source_image                            = "elkadeem/azdo-agent-aci@sha256:009ad59e418003a0e4005b2b42477ae615b655e504c215f5de04919c9534fd54"
+  agent_image_source_image                            = "elkadeem/azdo-agent-aci@sha256:06f0689127f9e02fcc64ec9df1d7a7399fc441934abca1cd1a07d41eb7fe751b"
   agent_name_environment_variable                     = "AZP_AGENT_NAME"
   agent_pool_environment_variable                     = "AZP_POOL"
   agent_organization_environment_variable             = "AZP_URL"
@@ -99,7 +99,7 @@ run "import_and_start_agents" {
   assert {
     condition = (
       azapi_resource_action.agent_image_import[0].body.source.registryUri == "ghcr.io" &&
-      azapi_resource_action.agent_image_import[0].body.source.sourceImage == "elkadeem/azdo-agent-aci@sha256:009ad59e418003a0e4005b2b42477ae615b655e504c215f5de04919c9534fd54" &&
+      azapi_resource_action.agent_image_import[0].body.source.sourceImage == "elkadeem/azdo-agent-aci@sha256:06f0689127f9e02fcc64ec9df1d7a7399fc441934abca1cd1a07d41eb7fe751b" &&
       !can(azapi_resource_action.agent_image_import[0].body.source.credentials) &&
       !can(azapi_resource_action.agent_image_import[0].body.source.resourceId) &&
       azapi_resource_action.agent_image_import[0].body.targetTags == ["destination/agent:agent-v1"] &&
